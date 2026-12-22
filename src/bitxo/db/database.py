@@ -1,0 +1,113 @@
+"""Gestor de conexiones SQLite y ejecución idempotente de migraciones."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+from bitxo.db.schema import (
+    DEFAULT_LSCH_SIGNS,
+    DEFAULT_OLED_EXPRESSIONS,
+    DEFAULT_SETTINGS,
+    SCHEMA_VERSION_1_SQL,
+    serialize_json,
+)
+
+
+class Database:
+    """Capa de acceso SQLite en modo WAL con migraciones y semillas idempotentes."""
+
+    def __init__(self, db_path: Path | str) -> None:
+        self.db_path = Path(db_path)
+        self._is_memory = str(self.db_path) == ":memory:"
+        self._memory_conn: sqlite3.Connection | None = None
+        if not self._is_memory:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _connect(self) -> sqlite3.Connection:
+        if self._is_memory:
+            if self._memory_conn is None:
+                conn = sqlite3.connect(":memory:", timeout=10.0, check_same_thread=False)
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA foreign_keys = ON;")
+                self._memory_conn = conn
+            return self._memory_conn
+
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA journal_mode = WAL;")
+        return conn
+
+    def close(self) -> None:
+        """Cierra la conexión en memoria si aplica."""
+        if self._memory_conn is not None:
+            self._memory_conn.close()
+            self._memory_conn = None
+
+    @contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        """Entrega una conexión transaccional con commit/rollback automático."""
+        conn = self._connect()
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            if not self._is_memory:
+                conn.close()
+
+    def initialize(self) -> None:
+        """Ejecuta migraciones pendientes y semillas iniciales de forma idempotente."""
+        with self.connection() as conn:
+            conn.executescript(SCHEMA_VERSION_1_SQL)
+            applied = {
+                int(row["version"])
+                for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
+            }
+            if 1 not in applied:
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, name) VALUES (?, ?)",
+                    (1, "initial_bitxo_schema"),
+                )
+            self._seed_defaults(conn)
+
+    def _seed_defaults(self, conn: sqlite3.Connection) -> None:
+        for key, (value, description) in DEFAULT_SETTINGS.items():
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO settings (key, value_json, description)
+                VALUES (?, ?, ?)
+                """,
+                (key, serialize_json(value), description),
+            )
+
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO robot_state (id, mood, sarcasm_level, energy_level, boredom_level)
+            VALUES (1, 'neutral', 0.75, 1.0, 0.0)
+            """
+        )
+
+        for name, desc_key, params in DEFAULT_OLED_EXPRESSIONS:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO oled_expressions (name, description_key, params_json, enabled)
+                VALUES (?, ?, ?, 1)
+                """,
+                (name, desc_key, serialize_json(params)),
+            )
+
+        for code, standard, display_name, action_type, payload in DEFAULT_LSCH_SIGNS:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO sign_definitions
+                    (code, standard, display_name, action_type, action_payload_json, enabled)
+                VALUES (?, ?, ?, ?, ?, 1)
+                """,
+                (code, standard, display_name, action_type, serialize_json(payload)),
+            )

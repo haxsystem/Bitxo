@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bitxo"
+version = "0.1.0"
+description = "Cerebro autónomo con personalidad irónica, reconocimiento facial, LSCh y seguridad anticaídas para Anki Cozmo 1.0 en Raspberry Pi 3B."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26.0",
+    "pillow>=10.0.0",
+    "pycozmo>=0.9.0",
+    "python-dotenv>=1.0.0",
+]
+
+[project.optional-dependencies]
+web = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "websockets>=13.0",
+]
+vision = [
+    "opencv-python-headless>=4.10.0",
+    "mediapipe>=0.10.14",
+]
+ai = [
+    "google-genai>=1.0.0",
+    "openai>=1.50.0",
+    "pydantic>=2.8.0",
+]
+audio = [
+    "piper-tts>=1.2.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+]
+
+[project.scripts]
+bitxo-check = "bitxo.cli.check_cozmo:main"
+bitxo-web = "bitxo.cli.web_server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"bitxo.i18n" = ["locales/*.json"]
+"bitxo.web" = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="es-419">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Bitxo</title>
+    <link rel="stylesheet" href="/static/styles.css?v=20261222a" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-dot" id="robotStatusDot" aria-hidden="true"></div>
+          <div>
+            <h1 class="brand-title" data-i18n="web.title">Bitxo</h1>
+            <p class="brand-subtitle" data-i18n="web.subtitle"></p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span class="pill pill-muted" id="wsBadge" data-i18n="web.ws.connecting"></span>
+          <span class="pill pill-muted" id="robotBadge" data-i18n="web.robot.disconnected"></span>
+          <button type="button" class="btn btn-primary" id="btnToggleRobot" data-i18n="web.robot.btn_connect"></button>
+          <select id="localeSelect" class="select-control" aria-label="Idioma">
+            <option value="es-419">ES (es-419)</option>
+            <option value="en-US">EN (en-US)</option>
+          </select>
+        </div>
+      </header>
+
+      <div class="alert-banner hidden" id="degradedBanner" role="alert" data-i18n="web.ws.degraded_banner"></div>
+      <div class="alert-banner alert-danger hidden" id="safetyBanner" role="alert"></div>
+
+      <main class="workspace">
+        <div class="grid-12">
+          <!-- Fila 1: Cámara (6) + Mapa 2D (6) = 12 -->
+          <section class="card col-6">
+            <div class="card-header">
+              <h2 class="card-title" data-i18n="web.camera.title"></h2>
+              <div class="inline-metrics">
+                <span class="chip"><span data-i18n="web.camera.fps_label"></span>: <strong id="camFps">0</strong></span>
+                <span class="chip"><span data-i18n="web.camera.brightness_label"></span>: <strong id="camBrightness">-</strong></span>
+              </div>
+            </div>
+            <div class="card-body">
+              <div class="camera-stage">
+                <img id="cameraImage" class="camera-img hidden" alt="Cozmo camera" />
+                <div id="cameraPlaceholder" class="camera-placeholder" data-i18n="web.camera.no_signal"></div>
+              </div>
+              <div class="toolbar-row">
+                <div class="segmented" role="group">
+                  <button type="button" class="btn btn-sm ir-btn" data-ir-mode="auto" data-i18n="web.camera.ir_auto"></button>
+                  <button type="button" class="btn btn-sm ir-btn" data-ir-mode="on" data-i18n="web.camera.ir_on"></button>
+                  <button type="button" class="btn btn-sm ir-btn" data-ir-mode="off" data-i18n="web.camera.ir_off"></button>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm robot-action" id="btnToggleCamera" data-i18n="web.camera.btn_disable"></button>
+              </div>
+            </div>
+          </section>
+
+          <section class="card col-6">
+            <div class="card-header">
+              <h2 class="card-title" data-i18n="web.map.title"></h2>
+              <span class="chip"><span data-i18n="web.map.profile_label"></span>: <strong id="activeProfileName">-</strong></span>
+            </div>
+            <div class="card-body">
+              <div class="map-stage">
+                <canvas id="mapCanvas" width="520" height="290"></canvas>
+              </div>
+              <div class="legend-row">
+                <span class="legend-item"><i class="swatch swatch-safe"></i><span data-i18n="web.map.legend_safe"></span></span>
+                <span class="legend-item"><i class="swatch swatch-cliff"></i><span data-i18n="web.map.legend_cliff"></span></span>
+                <span class="legend-item"><i class="swatch swatch-obstacle"></i><span data-i18n="web.map.legend_obstacle"></span></span>
+                <span class="legend-item"><i class="swatch swatch-margin"></i><span data-i18n="web.map.legend_geofence"></span></span>
+              </div>
+              <div class="form-row-12">
+                <div class="col-5">
+                  <input
+                    id="profileNameInput"
+                    type="text"
+                    class="text-input"
+                    value="mi_escritorio"
+                    data-i18n-placeholder="web.map.profile_placeholder"
+                  />
+                </div>
+                <div class="col-7 action-group">
+                  <button type="button" class="btn btn-primary btn-sm robot-action" id="btnCalibrate" data-i18n="web.map.btn_calibrate"></button>
+                  <button type="button" class="btn btn-secondary btn-sm ws-action" id="btnClearMap" data-i18n="web.map.btn_clear_map"></button>
+                  <button type="button" class="btn btn-warning btn-sm ws-action" id="btnClearEmergency" data-i18n="web.map.btn_clear_emergency"></button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Fila 2: Telemetría (4) + Control Seguro (4) + OLED (4) = 12 -->
+          <section class="card col-4">
+            <div class="card-header">
+              <h2 class="card-title" data-i18n="web.telemetry.title"></h2>
+              <span class="pill pill-muted" id="safetyStateBadge">-</span>
+            </div>
+            <div class="card-body telemetry-grid">
+              <div class="metric-box">
+                <span class="metric-label" data-i18n="web.telemetry.battery"></span>
+                <strong class="metric-value" id="telBattery">-</strong>
+                <div class="progress-track"><div class="progress-fill" id="batteryBar"></div></div>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label" data-i18n="web.telemetry.cliff_ir"></span>
+                <strong class="metric-value" id="telCliff">-</strong>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label" data-i18n="web.telemetry.threshold"></span>
+                <strong class="metric-value" id="telThreshold">-</strong>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label" data-i18n="web.telemetry.pose"></span>
+                <strong class="metric-value" id="telPose">-</strong>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label" data-i18n="web.telemetry.heading"></span>
+                <strong class="metric-value" id="telHeading">-</strong>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label" data-i18n="web.telemetry.head_lift"></span>
+                <strong class="metric-value" id="telHeadLift">-</strong>
+              </div>
+            </div>
+          </section>
+
+          <section class="card col-4">
+            <div class="card-header">
+              <h2 class="card-title" data-i18n="web.control.title"></h2>
+            </div>
+            <div class="card-body">
+              <div class="dpad">
+                <div></div>
+                <button type="button" class="btn btn-secondary robot-action" data-drive="forward" data-i18n="web.control.forward"></button>
+                <div></div>
+                <button type="button" class="btn btn-secondary robot-action" data-drive="left" data-i18n="web.control.left"></button>
+                <button type="button" class="btn btn-danger robot-action" data-drive="stop" data-i18n="web.control.stop"></button>
+                <button type="button" class="btn btn-secondary robot-action" data-drive="right" data-i18n="web.control.right"></button>
+                <div></div>
+                <button type="button" class="btn btn-secondary robot-action" data-drive="backward" data-i18n="web.control.backward"></button>
+                <div></div>
+              </div>
+
+              <div class="slider-group">
+                <label class="slider-label" for="headRange">
+                  <span data-i18n="web.control.head_angle"></span>
+                  <strong id="headRangeVal">0°</strong>
+                </label>
+                <input id="headRange" class="range-input robot-action" type="range" min="-25" max="44" step="1" value="0" />
+              </div>
+
+              <div class="slider-group">
+                <label class="slider-label" for="liftRange">
+                  <span data-i18n="web.control.lift_height"></span>
+                  <strong id="liftRangeVal">32 mm</strong>
+                </label>
+                <input id="liftRange" class="range-input robot-action" type="range" min="32" max="92" step="2" value="32" />
+              </div>
+
+              <div class="form-row-12 limits-row">
+                <div class="col-4">
+                  <label class="compact-label" for="maxSpeedInput" data-i18n="web.control.max_speed"></label>
+                  <input id="maxSpeedInput" class="text-input" type="number" min="15" max="80" step="5" value="45" />
+                </div>
+                <div class="col-4">
+                  <label class="compact-label" for="marginInput" data-i18n="web.control.margin_mm"></label>
+                  <input id="marginInput" class="text-input" type="number" min="30" max="180" step="5" value="70" />
+                </div>
+                <div class="col-4 align-end">
+                  <button type="button" class="btn btn-primary btn-sm ws-action full-w" id="btnSaveLimits" data-i18n="web.control.apply_safety"></button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="card col-4">
+            <div class="card-header">
+              <h2 class="card-title" data-i18n="web.oled.title"></h2>
+              <button type="button" class="btn btn-secondary btn-sm robot-action" id="btnBlink" data-i18n="web.oled.blink"></button>
+            </div>
+            <div class="card-body">
+              <div id="oledGrid" class="oled-grid"></div>
+            </div>
+          </section>
+
+          <!-- Fila 3: Bitácora (12) = 12 -->
+          <section class="card col-12">
+            <div class="card-header">
+              <h2 class="card-title" data-i18n="web.logs.title"></h2>
+            </div>
+            <div class="card-body">
+              <ul id="logsList" class="logs-list"></ul>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <script src="/static/app.js?v=20261222a"></script>
+  </body>
+</html>

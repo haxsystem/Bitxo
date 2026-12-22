@@ -1,0 +1,278 @@
+"""Esquema SQLite versionado y semillas iniciales idempotentes para Bitxo."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+SCHEMA_VERSION_1_SQL = """
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    description TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS surface_profiles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    baseline_ir REAL NOT NULL,
+    std_dev_ir REAL NOT NULL,
+    cliff_threshold REAL NOT NULL,
+    min_contrast_ok INTEGER NOT NULL CHECK (min_contrast_ok IN (0, 1)),
+    sample_count INTEGER NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 0 CHECK (is_active IN (0, 1)),
+    calibrated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS spatial_cells (
+    profile_id INTEGER NOT NULL,
+    grid_x INTEGER NOT NULL,
+    grid_y INTEGER NOT NULL,
+    cell_size_mm REAL NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('safe', 'cliff', 'obstacle')),
+    confidence REAL NOT NULL DEFAULT 1.0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (profile_id, grid_x, grid_y),
+    FOREIGN KEY (profile_id) REFERENCES surface_profiles(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS robot_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    mood TEXT NOT NULL,
+    sarcasm_level REAL NOT NULL,
+    energy_level REAL NOT NULL,
+    boredom_level REAL NOT NULL,
+    last_person_id INTEGER,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS persons (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    real_name TEXT NOT NULL,
+    nickname TEXT,
+    affinity_score REAL NOT NULL DEFAULT 0.5,
+    seen_count INTEGER NOT NULL DEFAULT 0,
+    last_seen_at TEXT,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS face_embeddings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    person_id INTEGER NOT NULL,
+    model_name TEXT NOT NULL,
+    embedding_json TEXT NOT NULL,
+    captured_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (person_id) REFERENCES persons(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS sign_definitions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    standard TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    action_type TEXT NOT NULL,
+    action_payload_json TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS sign_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sign_id INTEGER NOT NULL,
+    landmarks_json TEXT NOT NULL,
+    handedness TEXT NOT NULL DEFAULT 'unknown',
+    captured_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (sign_id) REFERENCES sign_definitions(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS oled_expressions (
+    name TEXT PRIMARY KEY,
+    description_key TEXT NOT NULL,
+    params_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS interaction_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type TEXT NOT NULL,
+    source TEXT NOT NULL,
+    person_id INTEGER,
+    summary TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (person_id) REFERENCES persons(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_spatial_cells_state
+    ON spatial_cells (profile_id, state);
+CREATE INDEX IF NOT EXISTS idx_interaction_logs_created
+    ON interaction_logs (created_at DESC);
+"""
+
+# Parámetros iniciales versionados que se siembran en BD para administración dinámica.
+DEFAULT_SETTINGS: dict[str, tuple[Any, str]] = {
+    "locale": ("es-419", "Idioma principal del sistema (es-419 / en-US)."),
+    "ai.provider": ("gemini", "Proveedor de IA activo para personalidad e interpretación multimodal."),
+    "ai.model": ("gemini-2.5-flash", "Modelo multimodal del proveedor activo."),
+    "personality.style": ("ironic_playful", "Perfil de personalidad activo de Bitxo."),
+    "personality.default_sarcasm": (0.75, "Nivel base de sarcasmo (0.0 a 1.0)."),
+    "sign_language.standard": ("LSCh", "Estándar principal de lengua de señas (Lengua de Señas Chilena)."),
+    "audio.mode": ("all", "Modo de salida de audio: silent, sfx, tts o all (sfx + tts)."),
+    "audio.tts_engine": ("piper", "Motor local de síntesis de voz en español."),
+    "audio.tts_voice": ("es_MX-claude-high", "Voz TTS por defecto para Piper."),
+    "safety.max_drive_speed_mmps": (45.0, "Velocidad máxima segura de desplazamiento en mm/s."),
+    "safety.retreat_speed_mmps": (42.0, "Velocidad de retroceso recto de emergencia en mm/s."),
+    "safety.retreat_duration_s": (0.85, "Duración del retroceso recto al detectar abismo (s)."),
+    "safety.cliff_drop_ratio": (0.18, "Proporción sobre la media IR bajo la cual se dispara abismo."),
+    "safety.cliff_active_channels": ([0], "Índices de canales IR físicos activos en cliff_data_raw (Cozmo 1.0 usa [0])."),
+    "safety.cliff_min_baseline_ir": (120.0, "Lectura IR mínima aceptable para considerar calibrable una mesa."),
+    "safety.cliff_min_drop_delta": (35.0, "Caída mínima absoluta en IR requerida para distinguir abismo."),
+    "safety.cliff_margin_mm": (45.0, "Margen interno de geocerca alrededor de bordes registrados (mm)."),
+    "safety.sensor_front_offset_mm": (32.0, "Distancia desde el centro de Cozmo hasta su sensor IR frontal (mm)."),
+    "safety.cell_size_mm": (25.0, "Resolución de cada celda del mapa espacial 2D (mm)."),
+    "safety.picked_up_accel_z_min": (6500.0, "Umbral mínimo de aceleración Z para asumir apoyo en superficie."),
+    "battery.low_volts": (3.70, "Voltaje de advertencia de batería baja."),
+    "battery.critical_volts": (3.55, "Voltaje crítico para modo agonía dramática y bloqueo de avance."),
+    "battery.charging_volts": (4.15, "Voltaje indicativo de carga en base."),
+    "oled.fps": (12, "Tasa objetivo de actualización de animaciones OLED (estable para ESP8266)."),
+    "oled.interactive_transition_steps": (1, "Pasos de transición OLED al seleccionar gestos en el panel (1 = instantáneo)."),
+    "camera.stream_max_fps": (5, "Tasa máxima de envío de frames de cámara por WebSocket (óptimo Pi 3B)."),
+    "camera.jpeg_quality": (65, "Calidad JPEG (1-95) para transmisión de cámara en vivo."),
+    "camera.auto_ir_light": (True, "Activa automáticamente el LED IR frontal en poca luz."),
+    "camera.auto_ir_light_threshold": (52.0, "Brillo medio (0-255) bajo el cual se enciende el LED IR."),
+    "web.telemetry_hz": (6.0, "Frecuencia máxima de difusión de telemetría por WebSocket (Hz)."),
+    "web.step_drive_duration_s": (0.75, "Duración de cada paso simple de avance/retroceso (s)."),
+    "web.turn_speed_mmps": (42.0, "Velocidad diferencial de giro controlado desde panel (mm/s)."),
+    "web.turn_duration_s": (0.55, "Duración de cada paso simple de giro controlado (s)."),
+    "web.hold_drive_lease_s": (1.5, "Tiempo máximo sin renovación antes de frenado automático en control continuo (s)."),
+}
+
+# Catálogo inicial de expresiones OLED (128x64 lógico -> submuestreado a 128x32 real).
+DEFAULT_OLED_EXPRESSIONS: list[tuple[str, str, dict[str, Any]]] = [
+    (
+        "neutral",
+        "oled.expression.neutral.desc",
+        {
+            "left_eye": {"cx": 38, "cy": 32, "w": 30, "h": 34, "r": 9, "upper_lid": 0.0, "lower_lid": 0.0, "lid_angle": 0.0},
+            "right_eye": {"cx": 90, "cy": 32, "w": 30, "h": 34, "r": 9, "upper_lid": 0.0, "lower_lid": 0.0, "lid_angle": 0.0},
+            "overlay": None,
+        },
+    ),
+    (
+        "sarcastic",
+        "oled.expression.sarcastic.desc",
+        {
+            "left_eye": {"cx": 38, "cy": 30, "w": 30, "h": 36, "r": 9, "upper_lid": 0.12, "lower_lid": 0.0, "lid_angle": -10.0},
+            "right_eye": {"cx": 90, "cy": 34, "w": 32, "h": 28, "r": 7, "upper_lid": 0.42, "lower_lid": 0.12, "lid_angle": 12.0},
+            "overlay": None,
+        },
+    ),
+    (
+        "side_eye",
+        "oled.expression.side_eye.desc",
+        {
+            "left_eye": {"cx": 50, "cy": 34, "w": 26, "h": 30, "r": 7, "upper_lid": 0.38, "lower_lid": 0.08, "lid_angle": 0.0},
+            "right_eye": {"cx": 102, "cy": 34, "w": 26, "h": 30, "r": 7, "upper_lid": 0.38, "lower_lid": 0.08, "lid_angle": 0.0},
+            "overlay": None,
+        },
+    ),
+    (
+        "suspicious",
+        "oled.expression.suspicious.desc",
+        {
+            "left_eye": {"cx": 38, "cy": 34, "w": 34, "h": 24, "r": 5, "upper_lid": 0.48, "lower_lid": 0.25, "lid_angle": 6.0},
+            "right_eye": {"cx": 90, "cy": 34, "w": 34, "h": 24, "r": 5, "upper_lid": 0.48, "lower_lid": 0.25, "lid_angle": -6.0},
+            "overlay": None,
+        },
+    ),
+    (
+        "unimpressed",
+        "oled.expression.unimpressed.desc",
+        {
+            "left_eye": {"cx": 38, "cy": 34, "w": 32, "h": 28, "r": 6, "upper_lid": 0.52, "lower_lid": 0.0, "lid_angle": 0.0},
+            "right_eye": {"cx": 90, "cy": 34, "w": 32, "h": 28, "r": 6, "upper_lid": 0.52, "lower_lid": 0.0, "lid_angle": 0.0},
+            "overlay": None,
+        },
+    ),
+    (
+        "amused",
+        "oled.expression.amused.desc",
+        {
+            "left_eye": {"cx": 38, "cy": 30, "w": 32, "h": 32, "r": 10, "upper_lid": 0.0, "lower_lid": 0.36, "lid_angle": -8.0},
+            "right_eye": {"cx": 90, "cy": 30, "w": 32, "h": 32, "r": 10, "upper_lid": 0.0, "lower_lid": 0.36, "lid_angle": 8.0},
+            "overlay": None,
+        },
+    ),
+    (
+        "cliff_panic",
+        "oled.expression.cliff_panic.desc",
+        {
+            "left_eye": {"cx": 34, "cy": 30, "w": 22, "h": 44, "r": 9, "upper_lid": 0.0, "lower_lid": 0.0, "lid_angle": 0.0},
+            "right_eye": {"cx": 94, "cy": 30, "w": 22, "h": 44, "r": 9, "upper_lid": 0.0, "lower_lid": 0.0, "lid_angle": 0.0},
+            "overlay": "alert",
+        },
+    ),
+    (
+        "dramatic_battery",
+        "oled.expression.dramatic_battery.desc",
+        {
+            "left_eye": {"cx": 34, "cy": 36, "w": 28, "h": 18, "r": 4, "upper_lid": 0.55, "lower_lid": 0.2, "lid_angle": -14.0},
+            "right_eye": {"cx": 94, "cy": 36, "w": 28, "h": 18, "r": 4, "upper_lid": 0.55, "lower_lid": 0.2, "lid_angle": 14.0},
+            "overlay": "low_battery",
+        },
+    ),
+    (
+        "thinking",
+        "oled.expression.thinking.desc",
+        {
+            "left_eye": {"cx": 44, "cy": 24, "w": 28, "h": 28, "r": 9, "upper_lid": 0.15, "lower_lid": 0.0, "lid_angle": -5.0},
+            "right_eye": {"cx": 96, "cy": 24, "w": 28, "h": 28, "r": 9, "upper_lid": 0.15, "lower_lid": 0.0, "lid_angle": -5.0},
+            "overlay": "dots",
+        },
+    ),
+    (
+        "listening_sign",
+        "oled.expression.listening_sign.desc",
+        {
+            "left_eye": {"cx": 40, "cy": 32, "w": 28, "h": 36, "r": 10, "upper_lid": 0.0, "lower_lid": 0.05, "lid_angle": 0.0},
+            "right_eye": {"cx": 88, "cy": 32, "w": 28, "h": 36, "r": 10, "upper_lid": 0.0, "lower_lid": 0.05, "lid_angle": 0.0},
+            "overlay": "sign_frame",
+        },
+    ),
+    (
+        "sleepy",
+        "oled.expression.sleepy.desc",
+        {
+            "left_eye": {"cx": 38, "cy": 38, "w": 32, "h": 16, "r": 4, "upper_lid": 0.68, "lower_lid": 0.0, "lid_angle": -6.0},
+            "right_eye": {"cx": 90, "cy": 38, "w": 32, "h": 16, "r": 4, "upper_lid": 0.68, "lower_lid": 0.0, "lid_angle": 6.0},
+            "overlay": "zzz",
+        },
+    ),
+]
+
+# Vocabulario semilla de señas LSCh administrable desde SQLite (ampliable en Fase 4).
+DEFAULT_LSCH_SIGNS: list[tuple[str, str, str, str, dict[str, Any]]] = [
+    ("lsch_hola", "LSCh", "Hola", "greet", {"expression": "amused"}),
+    ("lsch_alto", "LSCh", "Alto / Detente", "stop", {"expression": "suspicious"}),
+    ("lsch_si", "LSCh", "Sí", "ack_yes", {"expression": "amused"}),
+    ("lsch_no", "LSCh", "No", "ack_no", {"expression": "side_eye"}),
+    ("lsch_gracias", "LSCh", "Gracias", "thank_reply", {"expression": "sarcastic"}),
+    ("lsch_ven", "LSCh", "Ven aquí", "approach_safe", {"expression": "neutral"}),
+    ("lsch_chiste", "LSCh", "Cuenta algo irónico", "ai_ironic_comment", {"expression": "sarcastic"}),
+    ("lsch_dormir", "LSCh", "Descansa", "sleep_mode", {"expression": "sleepy"}),
+]
+
+
+def serialize_json(value: Any) -> str:
+    """Serializa valores a JSON UTF-8 compacto y determinista."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))

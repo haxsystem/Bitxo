@@ -1,0 +1,28 @@
+# Entornos y cachés Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# Secretos y configuración local
+.env
+.env.local
+
+# Datos en tiempo de ejecución, modelos descargados y logs
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+models/
+logs/
+*.wav
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
