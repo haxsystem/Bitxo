@@ -1,4 +1,4 @@
-"""Hub central WebSocket con backpressure, telemetría en vivo y despacho de comandos."""
+"""Hub central WebSocket con backpressure, ACL por comando, audio y luces RGB."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from bitxo.auth import AuthPrincipal, AuthService
 from bitxo.db.repositories import (
     InteractionLogRepository,
     OledExpressionRepository,
@@ -17,15 +18,20 @@ from bitxo.db.repositories import (
 )
 from bitxo.i18n import Translator, format_number, resolve_locale
 from bitxo.robot import (
+    BACKPACK_LIGHT_PRESETS,
+    SFX_DEFINITIONS,
+    AudioUnavailableError,
     BitxoRobotClient,
     CameraFramePacket,
     ReflexActionType,
     ReflexDirective,
     RobotConnectionError,
     RobotTelemetry,
+    parse_hex_color,
 )
 from bitxo.web.protocol import (
     EDITABLE_SETTINGS_SPEC,
+    WS_COMMAND_PERMISSIONS,
     build_envelope,
     validate_editable_setting,
 )
@@ -39,11 +45,13 @@ class SubscriberChannel:
 
     subscriber_id: str
     locale: str = "es-419"
+    principal: AuthPrincipal | None = None
     event_queue: asyncio.Queue[dict[str, Any]] = field(
         default_factory=lambda: asyncio.Queue(maxsize=32)
     )
     latest_camera_msg: dict[str, Any] | None = None
     camera_ready: asyncio.Event = field(default_factory=asyncio.Event)
+    close_event: asyncio.Event = field(default_factory=asyncio.Event)
     dropped_events: int = 0
     dropped_frames: int = 0
 
@@ -71,9 +79,12 @@ class SubscriberChannel:
         self.camera_ready.clear()
         return msg
 
+    def request_close(self) -> None:
+        self.close_event.set()
+
 
 class BitxoWebHub:
-    """Orquesta robot, telemetría, cámara y suscriptores WebSocket sin acoplarse a HTTP."""
+    """Orquesta robot, telemetría, cámara, audio, luces y suscriptores WebSocket con ACL."""
 
     def __init__(
         self,
@@ -84,6 +95,7 @@ class BitxoWebHub:
         robot_state_repo: RobotStateRepository,
         logs: InteractionLogRepository,
         translator: Translator,
+        auth: AuthService | None = None,
     ) -> None:
         self.robot = robot
         self.settings = settings
@@ -91,6 +103,7 @@ class BitxoWebHub:
         self.robot_state_repo = robot_state_repo
         self.logs = logs
         self.translator = translator
+        self.auth = auth
 
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subscribers: dict[str, SubscriberChannel] = {}
@@ -119,16 +132,43 @@ class BitxoWebHub:
         self._seq += 1
         return self._seq
 
-    def register_subscriber(self, subscriber_id: str, locale: str | None = None) -> SubscriberChannel:
+    def register_subscriber(
+        self,
+        subscriber_id: str,
+        locale: str | None = None,
+        *,
+        principal: AuthPrincipal | None = None,
+    ) -> SubscriberChannel:
         channel = SubscriberChannel(
             subscriber_id=subscriber_id,
             locale=resolve_locale(locale or self.translator.locale),
+            principal=principal,
         )
         self._subscribers[subscriber_id] = channel
         return channel
 
     def unregister_subscriber(self, subscriber_id: str) -> None:
         self._subscribers.pop(subscriber_id, None)
+
+    def disconnect_user_sessions(
+        self,
+        user_id: int | None = None,
+        *,
+        session_id: int | None = None,
+    ) -> int:
+        """Cierra de inmediato todos los WebSockets asociados a un usuario o sesión revocada."""
+        closed = 0
+        for sub in list(self._subscribers.values()):
+            p = sub.principal
+            if p is None:
+                continue
+            if session_id is not None and p.session_id == session_id:
+                sub.request_close()
+                closed += 1
+            elif user_id is not None and p.user_id == user_id:
+                sub.request_close()
+                closed += 1
+        return closed
 
     def broadcast_event(self, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
         envelope = build_envelope(event_type, self._next_seq(), payload)
@@ -192,6 +232,39 @@ class BitxoWebHub:
             "calibrated_at": profile.calibrated_at,
         }
 
+    def _serialize_audio(self, locale: str) -> dict[str, Any]:
+        voice = self.settings.get_str("audio.tts_voice")
+        return {
+            "mode": self.robot.audio_mode,
+            "volume": self.robot.audio_volume,
+            "piper_available": self.robot.audio_engine.is_piper_available(voice),
+            "sfx": [
+                {
+                    "code": item.code,
+                    "label": self.translator.t(item.i18n_name_key, locale=locale),
+                    "duration_s": item.duration_s,
+                }
+                for item in SFX_DEFINITIONS.values()
+            ],
+        }
+
+    def _serialize_lights(self, locale: str) -> dict[str, Any]:
+        current = self.robot.backpack_light
+        return {
+            "current": current.code,
+            "hex": current.hex_color,
+            "pulsing": current.is_pulsing,
+            "presets": [
+                {
+                    "code": spec.code,
+                    "label": self.translator.t(spec.i18n_name_key, locale=locale),
+                    "hex": spec.hex_color,
+                    "pulsing": spec.is_pulsing,
+                }
+                for spec in BACKPACK_LIGHT_PRESETS.values()
+            ],
+        }
+
     def _safety_status_code(self, telemetry: RobotTelemetry | None) -> str:
         if telemetry is not None and telemetry.is_on_charger:
             return "on_charger"
@@ -204,7 +277,12 @@ class BitxoWebHub:
             return "uncalibrated"
         return "ready"
 
-    def build_snapshot_payload(self, locale: str | None = None) -> dict[str, Any]:
+    def build_snapshot_payload(
+        self,
+        locale: str | None = None,
+        *,
+        principal: AuthPrincipal | None = None,
+    ) -> dict[str, Any]:
         active_locale = resolve_locale(locale or self.settings.get_str("locale"))
         telemetry = self.robot.latest_telemetry
         state = self.robot_state_repo.get()
@@ -220,6 +298,7 @@ class BitxoWebHub:
         }
         return {
             "locale": active_locale,
+            "auth": principal.to_public_dict() if principal is not None else None,
             "robot_connected": self.robot.connected,
             "camera_enabled": self.robot.camera_enabled,
             "ir_light_mode": self.robot.ir_light_mode,
@@ -232,6 +311,8 @@ class BitxoWebHub:
                 "current": self.robot.oled.current_expression,
                 "expressions": expressions,
             },
+            "audio": self._serialize_audio(active_locale),
+            "lights": self._serialize_lights(active_locale),
             "mood": {
                 "mood": state.mood,
                 "sarcasm_level": state.sarcasm_level,
@@ -242,8 +323,17 @@ class BitxoWebHub:
             "logs": self.logs.recent(limit=25),
         }
 
-    def build_snapshot_envelope(self, locale: str | None = None) -> dict[str, Any]:
-        return build_envelope("state_snapshot", self._next_seq(), self.build_snapshot_payload(locale))
+    def build_snapshot_envelope(
+        self,
+        locale: str | None = None,
+        *,
+        principal: AuthPrincipal | None = None,
+    ) -> dict[str, Any]:
+        return build_envelope(
+            "state_snapshot",
+            self._next_seq(),
+            self.build_snapshot_payload(locale, principal=principal),
+        )
 
     def _schedule(self, fn: Any, *args: Any) -> None:
         if self._loop is not None and self._loop.is_running():
@@ -343,24 +433,57 @@ class BitxoWebHub:
         if recent:
             self.broadcast_event("log_entry", recent[0])
 
+    def _check_ws_permission(
+        self,
+        cmd_type: str,
+        principal: AuthPrincipal | None,
+        locale: str,
+    ) -> dict[str, Any] | None:
+        """Valida ACL en servidor por comando WebSocket (denegación por defecto)."""
+        if self.auth is None and principal is None:
+            return None
+        required = WS_COMMAND_PERMISSIONS.get(cmd_type)
+        if required is None:
+            return self._error_envelope(
+                "INVALID_COMMAND",
+                self.translator.t("web.command.invalid", locale=locale, command=cmd_type),
+            )
+        if principal is None or not principal.has_permission(required):
+            return self._error_envelope(
+                "FORBIDDEN",
+                self.translator.t("web.auth.forbidden", locale=locale, permission=required),
+            )
+        return None
+
     async def handle_command(
         self,
         command: dict[str, Any],
         *,
         subscriber: SubscriberChannel | None = None,
+        principal: AuthPrincipal | None = None,
     ) -> dict[str, Any]:
-        """Procesa un comando enviado desde el navegador por WebSocket."""
+        """Procesa un comando enviado desde el navegador por WebSocket aplicando ACL."""
         cmd_type = str(command.get("type", "")).strip()
         payload = command.get("payload") if isinstance(command.get("payload"), dict) else {}
         locale = subscriber.locale if subscriber is not None else self.settings.get_str("locale")
+        active_principal = principal or (subscriber.principal if subscriber is not None else None)
+
+        acl_err = self._check_ws_permission(cmd_type, active_principal, locale)
+        if acl_err is not None:
+            return acl_err
 
         if cmd_type == "ping":
             return build_envelope("pong", self._next_seq(), {"client_ts": payload.get("client_ts")})
 
-        LOGGER.info("WS cmd recibido: %s %s", cmd_type, payload)
+        LOGGER.info(
+            "WS cmd recibido [%s]: %s %s",
+            active_principal.username if active_principal else "local",
+            cmd_type,
+            payload,
+        )
 
         if cmd_type == "request_snapshot":
-            return self.build_snapshot_envelope(locale)
+            return self.build_snapshot_envelope(locale, principal=active_principal)
 
         if cmd_type == "set_locale":
             new_locale = resolve_locale(str(payload.get("locale", "")))
@@ -368,7 +491,7 @@ class BitxoWebHub:
             self.translator.locale = new_locale
             if subscriber is not None:
                 subscriber.locale = new_locale
-            return self.build_snapshot_envelope(new_locale)
+            return self.build_snapshot_envelope(new_locale, principal=active_principal)
 
         if cmd_type == "robot_connect":
             try:
@@ -383,7 +506,9 @@ class BitxoWebHub:
                         "robot_connection",
                         self.translator.t("robot.connect.success", locale=locale),
                     )
-                return self.broadcast_event("state_snapshot", self.build_snapshot_payload(locale))
+                return self.broadcast_event(
+                    "state_snapshot", self.build_snapshot_payload(locale, principal=active_principal)
+                )
             except RobotConnectionError as exc:
                 return self._error_envelope(
                     "ROBOT_CONNECT_FAILED",
@@ -397,13 +522,17 @@ class BitxoWebHub:
                     "robot_connection",
                     self.translator.t("robot.disconnected", locale=locale),
                 )
-            return self.broadcast_event("state_snapshot", self.build_snapshot_payload(locale))
+            return self.broadcast_event(
+                "state_snapshot", self.build_snapshot_payload(locale, principal=active_principal)
+            )
 
         if cmd_type == "clear_emergency":
             self.robot.guardian.clear_emergency()
             msg = self.translator.t("web.map.emergency_cleared", locale=locale)
             self._record_and_broadcast_log("safety_recovery", msg)
-            return self.broadcast_event("state_snapshot", self.build_snapshot_payload(locale))
+            return self.broadcast_event(
+                "state_snapshot", self.build_snapshot_payload(locale, principal=active_principal)
+            )
 
         if cmd_type == "clear_map":
             self.robot.guardian.spatial_map.clear()
@@ -412,6 +541,47 @@ class BitxoWebHub:
             self._record_and_broadcast_log("spatial_map", msg)
             self.broadcast_event("map_update", self.robot.guardian.spatial_map.snapshot())
             return build_envelope("ack", self._next_seq(), {"command": cmd_type, "message": msg})
+
+        if cmd_type == "set_audio_volume":
+            try:
+                volume = await asyncio.to_thread(
+                    self.robot.set_audio_volume, int(payload.get("volume", 65))
+                )
+            except (TypeError, ValueError) as exc:
+                return self._error_envelope("INVALID_AUDIO_VOLUME", str(exc))
+            return self.broadcast_event("audio_update", self._serialize_audio(locale))
+
+        if cmd_type == "set_audio_mode":
+            try:
+                await asyncio.to_thread(
+                    self.robot.set_audio_mode, str(payload.get("mode", "all"))
+                )
+            except ValueError as exc:
+                return self._error_envelope("INVALID_AUDIO_MODE", str(exc))
+            return self.broadcast_event("audio_update", self._serialize_audio(locale))
+
+        if cmd_type == "set_backpack_preset":
+            try:
+                await asyncio.to_thread(
+                    self.robot.set_backpack_preset, str(payload.get("preset", "idle_blue"))
+                )
+            except KeyError as exc:
+                return self._error_envelope("UNKNOWN_LIGHT_PRESET", str(exc))
+            return self.broadcast_event("lights_update", self._serialize_lights(locale))
+
+        if cmd_type == "set_backpack_rgb":
+            try:
+                if "hex" in payload:
+                    r, g, b = parse_hex_color(str(payload["hex"]))
+                else:
+                    r = int(payload.get("r", 0))
+                    g = int(payload.get("g", 0))
+                    b = int(payload.get("b", 0))
+                pulse = bool(payload.get("pulse", False))
+                await asyncio.to_thread(self.robot.set_backpack_rgb, r, g, b, pulse=pulse)
+            except (TypeError, ValueError) as exc:
+                return self._error_envelope("INVALID_RGB_COLOR", str(exc))
+            return self.broadcast_event("lights_update", self._serialize_lights(locale))
 
         if cmd_type == "update_setting":
             key = str(payload.get("key", "")).strip()
@@ -429,11 +599,19 @@ class BitxoWebHub:
             if key == "safety.cliff_margin_mm":
                 self.robot.guardian.spatial_map.set_cliff_margin_mm(float(validated))
                 self.broadcast_event("map_update", self.robot.guardian.spatial_map.snapshot())
-            if key == "locale":
+            elif key == "audio.volume":
+                await asyncio.to_thread(self.robot.set_audio_volume, int(validated))
+            elif key == "audio.mode":
+                await asyncio.to_thread(self.robot.set_audio_mode, str(validated))
+            elif key == "lights.backpack_preset":
+                await asyncio.to_thread(self.robot.set_backpack_preset, str(validated))
+            elif key == "locale":
                 self.translator.locale = str(validated)
             msg = self.translator.t("web.setting.updated", locale=locale, key=key, value=validated)
             self._record_and_broadcast_log("setting_updated", msg, {"key": key, "value": validated})
-            return self.broadcast_event("state_snapshot", self.build_snapshot_payload(locale))
+            return self.broadcast_event(
+                "state_snapshot", self.build_snapshot_payload(locale, principal=active_principal)
+            )
 
         # A partir de aquí, los comandos requieren a Cozmo conectado.
         if not self.robot.connected:
@@ -441,6 +619,29 @@ class BitxoWebHub:
                 "ROBOT_NOT_CONNECTED",
                 self.translator.t("web.robot.not_connected_error", locale=locale),
             )
+
+        if cmd_type == "play_sfx":
+            effect = str(payload.get("effect", "")).strip()
+            try:
+                played = await asyncio.to_thread(self.robot.play_sfx, effect, force=True)
+            except KeyError:
+                return self._error_envelope(
+                    "UNKNOWN_SFX",
+                    self.translator.t("audio.sfx.unknown", locale=locale, name=effect),
+                )
+            except AudioUnavailableError as exc:
+                return self._error_envelope("AUDIO_UNAVAILABLE", str(exc))
+            return build_envelope(
+                "ack", self._next_seq(), {"command": cmd_type, "effect": effect, "played": played}
+            )
+
+        if cmd_type == "speak_tts":
+            text = str(payload.get("text", "")).strip()
+            try:
+                played = await asyncio.to_thread(self.robot.speak_tts, text)
+            except (ValueError, AudioUnavailableError) as exc:
+                return self._error_envelope("TTS_UNAVAILABLE", str(exc))
+            return build_envelope("ack", self._next_seq(), {"command": cmd_type, "played": played})
 
         if cmd_type == "drive_step":
             return await self._handle_drive_step(payload, locale)
@@ -466,17 +667,21 @@ class BitxoWebHub:
 
         if cmd_type == "set_ir_light":
             try:
-                mode = await asyncio.to_thread(
+                await asyncio.to_thread(
                     self.robot.set_ir_light_mode, str(payload.get("mode", "auto"))
                 )
             except ValueError as exc:
                 return self._error_envelope("INVALID_IR_MODE", str(exc))
-            return self.broadcast_event("state_snapshot", self.build_snapshot_payload(locale))
+            return self.broadcast_event(
+                "state_snapshot", self.build_snapshot_payload(locale, principal=active_principal)
+            )
 
         if cmd_type == "set_camera":
             enabled = bool(payload.get("enabled", True))
             await asyncio.to_thread(self.robot.enable_camera_stream, enabled)
-            return self.broadcast_event("state_snapshot", self.build_snapshot_payload(locale))
+            return self.broadcast_event(
+                "state_snapshot", self.build_snapshot_payload(locale, principal=active_principal)
+            )
 
         if cmd_type == "set_expression":
             name = str(payload.get("name", "")).strip()
@@ -487,8 +692,6 @@ class BitxoWebHub:
                     "UNKNOWN_EXPRESSION",
                     self.translator.t("oled.expression.unknown", locale=locale, name=name),
                 )
-            # Coalescencia "último gesto gana": si llega otro clic mientras se envía uno,
-            # nunca se pierde; el bucle envía de inmediato el último gesto solicitado.
             if self._oled_in_flight:
                 self._pending_expression = name
                 return build_envelope("ack", self._next_seq(), {"command": cmd_type, "queued": name})
@@ -533,7 +736,9 @@ class BitxoWebHub:
             except (TimeoutError, ValueError) as exc:
                 return self._error_envelope("CALIBRATION_FAILED", str(exc))
             msg = self.translator.t(outcome.reason_key, locale=locale, **outcome.reason_params)
-            self.broadcast_event("state_snapshot", self.build_snapshot_payload(locale))
+            self.broadcast_event(
+                "state_snapshot", self.build_snapshot_payload(locale, principal=active_principal)
+            )
             if not outcome.usable:
                 return self._error_envelope("LOW_IR_CONTRAST", msg)
             return build_envelope("ack", self._next_seq(), {"command": cmd_type, "message": msg})
@@ -599,7 +804,6 @@ class BitxoWebHub:
             await asyncio.to_thread(self.robot.stop)
             return build_envelope("ack", self._next_seq(), {"command": "drive_step", "direction": "stop"})
 
-        # Evita apilar comandos de conducción si ya hay un paso en curso.
         if self._drive_in_flight:
             return build_envelope("ack", self._next_seq(), {"command": "drive_step", "skipped": True})
 

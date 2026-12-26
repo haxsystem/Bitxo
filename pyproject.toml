@@ -41,6 +41,7 @@ dev = [
 [project.scripts]
 bitxo-check = "bitxo.cli.check_cozmo:main"
 bitxo-web = "bitxo.cli.web_server:main"
+bitxo-admin = "bitxo.cli.admin:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

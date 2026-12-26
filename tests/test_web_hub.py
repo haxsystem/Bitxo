@@ -104,6 +104,15 @@ class _WebMockTransport:
     def play_audio(self, wav_path: str) -> None:
         pass
 
+    def set_volume(self, level_u16: int) -> None:
+        pass
+
+    def play_audio_frames(self, frames: list[bytes]) -> None:
+        pass
+
+    def set_backpack_light(self, spec: Any) -> None:
+        pass
+
 
 def _telemetry(x_mm: float = 0.0, cliff_raw: float = 865.0) -> RobotTelemetry:
     return RobotTelemetry(
@@ -127,7 +136,8 @@ def _telemetry(x_mm: float = 0.0, cliff_raw: float = 865.0) -> RobotTelemetry:
 
 class TestWebProtocolAndSecurity(unittest.TestCase):
     def test_access_token_verification(self) -> None:
-        self.assertTrue(verify_access_token(None, None))
+        # Denegación por defecto: sin token esperado o sin token provisto siempre retorna False.
+        self.assertFalse(verify_access_token(None, None))
         self.assertTrue(verify_access_token("secreto-123", "secreto-123"))
         self.assertFalse(verify_access_token("secreto-123", None))
         self.assertFalse(verify_access_token("secreto-123", "otro"))

@@ -1,4 +1,4 @@
-"""Contrato versionado WebSocket, validación de ajustes y verificación de token."""
+"""Contrato versionado WebSocket, matriz ACL de comandos, validación de ajustes y Origin."""
 
 from __future__ import annotations
 
@@ -7,10 +7,13 @@ import time
 import uuid
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 from bitxo.i18n import ALLOWED_LOCALES
+from bitxo.robot.lights import BACKPACK_LIGHT_PRESETS
 
 PROTOCOL_VERSION = "1.0"
+SESSION_COOKIE_NAME = "bitxo_session"
 
 
 @dataclass(frozen=True)
@@ -32,7 +35,38 @@ EDITABLE_SETTINGS_SPEC: dict[str, SettingRule] = {
     "camera.auto_ir_light_threshold": SettingRule(float, min_value=10.0, max_value=140.0),
     "web.telemetry_hz": SettingRule(float, min_value=1.0, max_value=15.0),
     "oled.interactive_transition_steps": SettingRule(int, min_value=1, max_value=6),
+    "audio.volume": SettingRule(int, min_value=0, max_value=100),
+    "audio.mode": SettingRule(str, choices=("silent", "sfx", "tts", "all")),
+    "lights.backpack_preset": SettingRule(str, choices=tuple(BACKPACK_LIGHT_PRESETS.keys())),
     "locale": SettingRule(str, choices=ALLOWED_LOCALES),
+}
+
+# Matriz ACL de comandos WebSocket (denegación por defecto si el comando no figura aquí).
+WS_COMMAND_PERMISSIONS: dict[str, str] = {
+    "ping": "panel:view",
+    "request_snapshot": "panel:view",
+    "set_locale": "panel:view",
+    "robot_connect": "robot:control",
+    "robot_disconnect": "robot:control",
+    "drive_step": "robot:control",
+    "drive_start": "robot:control",
+    "drive_stop": "robot:control",
+    "set_head": "robot:control",
+    "set_lift": "robot:control",
+    "set_ir_light": "robot:control",
+    "set_camera": "robot:control",
+    "set_expression": "robot:control",
+    "blink": "robot:control",
+    "calibrate_surface": "robot:calibrate",
+    "clear_map": "robot:calibrate",
+    "clear_emergency": "robot:calibrate",
+    "set_audio_volume": "audio:manage",
+    "set_audio_mode": "audio:manage",
+    "play_sfx": "audio:manage",
+    "speak_tts": "audio:manage",
+    "set_backpack_preset": "lights:manage",
+    "set_backpack_rgb": "lights:manage",
+    "update_setting": "settings:manage",
 }
 
 
@@ -75,9 +109,27 @@ def validate_editable_setting(key: str, raw_value: Any) -> Any:
 
 
 def verify_access_token(expected_token: str | None, provided_token: str | None) -> bool:
-    """Verifica token en tiempo constante. Si no hay token configurado en LAN local, permite acceso."""
-    if not expected_token:
-        return True
-    if not provided_token:
+    """Verifica token explícito en tiempo constante con denegación por defecto."""
+    if not expected_token or not provided_token:
         return False
     return hmac.compare_digest(expected_token.encode("utf-8"), provided_token.strip().encode("utf-8"))
+
+
+def is_origin_allowed(
+    origin: str | None,
+    request_host: str | None,
+    extra_allowed_origins: list[str] | tuple[str, ...] = (),
+) -> bool:
+    """Valida la cabecera Origin en WebSocket contra el host actual o allowlist configurada."""
+    if not origin:
+        return True
+    parsed = urlparse(origin.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False
+    origin_norm = f"{parsed.scheme}://{parsed.netloc}".lower()
+    if request_host and parsed.netloc.lower() == request_host.strip().lower():
+        return True
+    for allowed in extra_allowed_origins:
+        if origin_norm == str(allowed).strip().rstrip("/").lower():
+            return True
+    return False

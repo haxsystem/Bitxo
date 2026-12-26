@@ -10,8 +10,11 @@ from pathlib import Path
 from bitxo.db.schema import (
     DEFAULT_LSCH_SIGNS,
     DEFAULT_OLED_EXPRESSIONS,
+    DEFAULT_PERMISSIONS,
+    DEFAULT_ROLES,
     DEFAULT_SETTINGS,
     SCHEMA_VERSION_1_SQL,
+    SCHEMA_VERSION_2_SQL,
     serialize_json,
 )
 
@@ -65,6 +68,7 @@ class Database:
         """Ejecuta migraciones pendientes y semillas iniciales de forma idempotente."""
         with self.connection() as conn:
             conn.executescript(SCHEMA_VERSION_1_SQL)
+            conn.executescript(SCHEMA_VERSION_2_SQL)
             applied = {
                 int(row["version"])
                 for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
@@ -73,6 +77,11 @@ class Database:
                 conn.execute(
                     "INSERT INTO schema_migrations (version, name) VALUES (?, ?)",
                     (1, "initial_bitxo_schema"),
+                )
+            if 2 not in applied:
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, name) VALUES (?, ?)",
+                    (2, "auth_acl_audio_lights_schema"),
                 )
             self._seed_defaults(conn)
 
@@ -111,3 +120,38 @@ class Database:
                 """,
                 (code, standard, display_name, action_type, serialize_json(payload)),
             )
+
+        for perm_code, desc_key in DEFAULT_PERMISSIONS:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO permissions (code, description_key)
+                VALUES (?, ?)
+                """,
+                (perm_code, desc_key),
+            )
+
+        for role_code, name_key, desc_key, perm_codes in DEFAULT_ROLES:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO roles (code, name_key, description_key, is_system)
+                VALUES (?, ?, ?, 1)
+                """,
+                (role_code, name_key, desc_key),
+            )
+            role_row = conn.execute(
+                "SELECT id FROM roles WHERE code = ?", (role_code,)
+            ).fetchone()
+            assert role_row is not None
+            role_id = int(role_row["id"])
+            for perm_code in perm_codes:
+                perm_row = conn.execute(
+                    "SELECT id FROM permissions WHERE code = ?", (perm_code,)
+                ).fetchone()
+                if perm_row is not None:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO role_permissions (role_id, permission_id)
+                        VALUES (?, ?)
+                        """,
+                        (role_id, int(perm_row["id"])),
+                    )

@@ -4,6 +4,10 @@
   const state = {
     locale: "es-419",
     messages: {},
+    authenticated: false,
+    needsSetup: false,
+    user: null,
+    permissions: new Set(),
     ws: null,
     wsConnected: false,
     reconnectAttempt: 0,
@@ -13,11 +17,14 @@
     cameraEnabled: false,
     safetyState: "uncalibrated",
     irLightMode: "auto",
+    irLightOn: false,
     surfaceProfile: null,
     telemetry: null,
     map: null,
     oledCurrent: "neutral",
     oledExpressions: [],
+    audio: { mode: "all", volume: 65, piper_available: false, sfx: [] },
+    lights: { current: "idle_blue", hex: "#2382ff", pulsing: false, presets: [] },
     logs: [],
     mapFramePending: false,
     activeDriveDirection: null,
@@ -28,6 +35,22 @@
   const accessToken = params.get("token") || "";
 
   const dom = {
+    authGate: document.getElementById("authGate"),
+    authTitle: document.getElementById("authTitle"),
+    authSubtitle: document.getElementById("authSubtitle"),
+    authLocaleSelect: document.getElementById("authLocaleSelect"),
+    authErrorBanner: document.getElementById("authErrorBanner"),
+    authUsername: document.getElementById("authUsername"),
+    authDisplayNameGroup: document.getElementById("authDisplayNameGroup"),
+    authDisplayName: document.getElementById("authDisplayName"),
+    authPassword: document.getElementById("authPassword"),
+    authConfirmGroup: document.getElementById("authConfirmGroup"),
+    authPasswordConfirm: document.getElementById("authPasswordConfirm"),
+    btnAuthSubmit: document.getElementById("btnAuthSubmit"),
+    mainShell: document.getElementById("mainShell"),
+    userBadge: document.getElementById("userBadge"),
+    btnOpenUsers: document.getElementById("btnOpenUsers"),
+    btnLogout: document.getElementById("btnLogout"),
     robotStatusDot: document.getElementById("robotStatusDot"),
     wsBadge: document.getElementById("wsBadge"),
     robotBadge: document.getElementById("robotBadge"),
@@ -37,6 +60,7 @@
     safetyBanner: document.getElementById("safetyBanner"),
     cameraImage: document.getElementById("cameraImage"),
     cameraPlaceholder: document.getElementById("cameraPlaceholder"),
+    irActiveBadge: document.getElementById("irActiveBadge"),
     camFps: document.getElementById("camFps"),
     camBrightness: document.getElementById("camBrightness"),
     btnToggleCamera: document.getElementById("btnToggleCamera"),
@@ -63,8 +87,38 @@
     btnSaveLimits: document.getElementById("btnSaveLimits"),
     oledGrid: document.getElementById("oledGrid"),
     btnBlink: document.getElementById("btnBlink"),
+    ttsStatusBadge: document.getElementById("ttsStatusBadge"),
+    audioVolumeRange: document.getElementById("audioVolumeRange"),
+    audioVolumeVal: document.getElementById("audioVolumeVal"),
+    sfxGrid: document.getElementById("sfxGrid"),
+    ttsTextInput: document.getElementById("ttsTextInput"),
+    btnSpeakTts: document.getElementById("btnSpeakTts"),
+    currentLightDot: document.getElementById("currentLightDot"),
+    currentLightLabel: document.getElementById("currentLightLabel"),
+    lightsGrid: document.getElementById("lightsGrid"),
+    customLightColor: document.getElementById("customLightColor"),
+    customLightPulse: document.getElementById("customLightPulse"),
+    btnApplyCustomLight: document.getElementById("btnApplyCustomLight"),
     logsList: document.getElementById("logsList"),
+    usersModal: document.getElementById("usersModal"),
+    usersModalBanner: document.getElementById("usersModalBanner"),
+    btnCloseUsers: document.getElementById("btnCloseUsers"),
+    btnCloseUsersFooter: document.getElementById("btnCloseUsersFooter"),
+    newUsername: document.getElementById("newUsername"),
+    newDisplayName: document.getElementById("newDisplayName"),
+    newUserPassword: document.getElementById("newUserPassword"),
+    newUserRole: document.getElementById("newUserRole"),
+    btnAddUser: document.getElementById("btnAddUser"),
+    usersList: document.getElementById("usersList"),
+    auditList: document.getElementById("auditList"),
   };
+
+  function hasPerm(permission) {
+    if (!permission) {
+      return true;
+    }
+    return state.permissions.has(permission);
+  }
 
   function t(key, vars = {}) {
     const raw = Object.prototype.hasOwnProperty.call(state.messages, key)
@@ -92,6 +146,52 @@
     return decPart !== undefined ? `${grouped}.${decPart}` : grouped;
   }
 
+  function setAuthUser(userObj) {
+    state.user = userObj || null;
+    state.permissions = new Set(
+      userObj && Array.isArray(userObj.permissions) ? userObj.permissions : []
+    );
+    if (state.user) {
+      const roles = Array.isArray(state.user.roles) ? state.user.roles.join(", ") : "";
+      dom.userBadge.textContent = roles
+        ? `${state.user.display_name || state.user.username} (${roles})`
+        : state.user.username;
+      dom.btnOpenUsers.classList.toggle("hidden", !hasPerm("users:manage"));
+    } else {
+      dom.userBadge.textContent = "-";
+      dom.btnOpenUsers.classList.add("hidden");
+    }
+  }
+
+  function renderAuthGate() {
+    dom.authGate.classList.toggle("hidden", state.authenticated);
+    dom.mainShell.classList.toggle("hidden", !state.authenticated);
+    if (state.authenticated) {
+      return;
+    }
+    dom.authDisplayNameGroup.classList.toggle("hidden", !state.needsSetup);
+    dom.authConfirmGroup.classList.toggle("hidden", !state.needsSetup);
+    dom.authTitle.textContent = t(
+      state.needsSetup ? "web.auth.setup_title" : "web.auth.login_title"
+    );
+    dom.authSubtitle.textContent = t(
+      state.needsSetup ? "web.auth.setup_subtitle" : "web.auth.login_subtitle"
+    );
+    dom.btnAuthSubmit.textContent = t(
+      state.needsSetup ? "web.auth.btn_create_admin" : "web.auth.btn_login"
+    );
+  }
+
+  function showAuthError(message) {
+    if (!message) {
+      dom.authErrorBanner.classList.add("hidden");
+      dom.authErrorBanner.textContent = "";
+      return;
+    }
+    dom.authErrorBanner.textContent = message;
+    dom.authErrorBanner.classList.remove("hidden");
+  }
+
   function applyTranslations() {
     document.documentElement.lang = state.locale;
     document.title = t("web.title");
@@ -107,9 +207,14 @@
         el.setAttribute("placeholder", t(key));
       }
     });
+    dom.localeSelect.value = state.locale;
+    dom.authLocaleSelect.value = state.locale;
+    renderAuthGate();
     renderConnectionState();
     renderTelemetry();
     renderOledButtons();
+    renderAudioPanel();
+    renderLightsPanel();
     renderLogs();
   }
 
@@ -121,7 +226,6 @@
     const data = await res.json();
     state.locale = data.locale;
     state.messages = data.messages || {};
-    dom.localeSelect.value = state.locale;
     applyTranslations();
   }
 
@@ -144,6 +248,13 @@
     return true;
   }
 
+  function renderIrIndicator() {
+    dom.irActiveBadge.textContent = t(
+      state.irLightOn ? "web.camera.ir_state_on" : "web.camera.ir_state_off"
+    );
+    dom.irActiveBadge.className = `pill ${state.irLightOn ? "pill-ok" : "pill-muted"}`;
+  }
+
   function renderConnectionState() {
     dom.wsBadge.textContent = state.wsConnected
       ? t("web.ws.connected")
@@ -160,17 +271,22 @@
     dom.btnToggleRobot.textContent = state.robotConnected
       ? t("web.robot.btn_disconnect")
       : t("web.robot.btn_connect");
-    dom.btnToggleRobot.disabled = !state.wsConnected;
+    dom.btnToggleRobot.disabled = !(state.wsConnected && hasPerm("robot:control"));
 
     document.querySelectorAll(".ws-action").forEach((el) => {
-      el.disabled = !state.wsConnected;
+      el.disabled = !(state.wsConnected && hasPerm(el.dataset.perm));
     });
     document.querySelectorAll(".robot-action").forEach((el) => {
-      el.disabled = !(state.wsConnected && state.robotConnected);
+      el.disabled = !(state.wsConnected && state.robotConnected && hasPerm(el.dataset.perm));
     });
     document.querySelectorAll(".ir-btn").forEach((btn) => {
-      btn.disabled = !(state.wsConnected && state.robotConnected);
+      btn.disabled = !(state.wsConnected && state.robotConnected && hasPerm("robot:control"));
       btn.classList.toggle("active", btn.dataset.irMode === state.irLightMode);
+    });
+    document.querySelectorAll("[data-perm]").forEach((el) => {
+      if (!hasPerm(el.dataset.perm)) {
+        el.disabled = true;
+      }
     });
 
     if (!state.robotConnected || !state.cameraEnabled) {
@@ -180,6 +296,7 @@
     dom.btnToggleCamera.textContent = state.cameraEnabled
       ? t("web.camera.btn_disable")
       : t("web.camera.btn_enable");
+    renderIrIndicator();
   }
 
   function renderTelemetry() {
@@ -227,13 +344,71 @@
     dom.telHeadLift.textContent = `${formatNumber(tel.head_angle_deg, 1)}° / ${formatNumber(tel.lift_height_mm, 0)} mm`;
   }
 
+  function renderAudioPanel() {
+    const audio = state.audio || { mode: "all", volume: 65, piper_available: false, sfx: [] };
+    dom.audioVolumeRange.value = String(audio.volume ?? 65);
+    dom.audioVolumeVal.textContent = `${audio.volume ?? 65}%`;
+    dom.ttsStatusBadge.textContent = t(
+      audio.piper_available ? "web.audio.tts_ready" : "web.audio.tts_missing"
+    );
+    dom.ttsStatusBadge.className = `pill ${audio.piper_available ? "pill-ok" : "pill-warn"}`;
+
+    document.querySelectorAll(".audio-mode-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.audioMode === audio.mode);
+      btn.disabled = !(state.wsConnected && hasPerm("audio:manage"));
+    });
+
+    dom.sfxGrid.innerHTML = "";
+    (audio.sfx || []).forEach((item) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-secondary btn-sm robot-action";
+      btn.dataset.perm = "audio:manage";
+      btn.textContent = item.label || item.code;
+      btn.disabled = !(state.wsConnected && state.robotConnected && hasPerm("audio:manage"));
+      btn.addEventListener("click", () => {
+        sendCommand("play_sfx", { effect: item.code });
+      });
+      dom.sfxGrid.appendChild(btn);
+    });
+  }
+
+  function renderLightsPanel() {
+    const lights = state.lights || { current: "idle_blue", hex: "#2382ff", presets: [] };
+    dom.currentLightDot.style.background = lights.hex || "#2382ff";
+    const activePreset = (lights.presets || []).find((p) => p.code === lights.current);
+    dom.currentLightLabel.textContent = activePreset ? activePreset.label : lights.current;
+
+    dom.lightsGrid.innerHTML = "";
+    (lights.presets || []).forEach((preset) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `btn btn-sm light-btn ws-action${preset.code === lights.current ? " active" : ""}`;
+      btn.dataset.perm = "lights:manage";
+      btn.disabled = !(state.wsConnected && hasPerm("lights:manage"));
+
+      const dot = document.createElement("i");
+      dot.className = "color-dot";
+      dot.style.background = preset.hex;
+
+      const label = document.createElement("span");
+      label.textContent = preset.label || preset.code;
+
+      btn.appendChild(dot);
+      btn.appendChild(label);
+      btn.addEventListener("click", () => {
+        sendCommand("set_backpack_preset", { preset: preset.code });
+      });
+      dom.lightsGrid.appendChild(btn);
+    });
+  }
+
   function renderMap() {
     const canvas = dom.mapCanvas;
     const ctx = canvas.getContext("2d");
     if (!ctx) {
       return;
     }
-    // Ajusta el buffer interno al tamaño real CSS (HiDPI 1:1) para evitar círculos ovalados.
     const rect = canvas.getBoundingClientRect();
     const cssW = Math.max(240, Math.round(rect.width || 520));
     const cssH = Math.max(160, Math.round(rect.height || 290));
@@ -254,10 +429,9 @@
     const mapData = state.map;
     const pose = state.telemetry ? state.telemetry.pose : { x_mm: 0, y_mm: 0, angle_rad: 0 };
     const cellSize = mapData ? Number(mapData.cell_size_mm || 25) : 25;
-    const marginMm = mapData ? Number(mapData.cliff_margin_mm || 70) : 70;
+    const marginMm = mapData ? Number(mapData.cliff_margin_mm || 45) : 45;
     const cells = mapData && Array.isArray(mapData.cells) ? mapData.cells : [];
 
-    // Calcula rango visible centrado alrededor de la trayectoria y del robot.
     let minX = pose.x_mm - 240;
     let maxX = pose.x_mm + 240;
     let minY = pose.y_mm - 160;
@@ -280,7 +454,6 @@
     const toCanvasX = (xMm) => offsetX + xMm * scale;
     const toCanvasY = (yMm) => offsetY - yMm * scale;
 
-    // Ejes de referencia ligeros.
     ctx.strokeStyle = "rgba(147, 166, 200, 0.14)";
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -316,7 +489,6 @@
       }
     });
 
-    // Dibuja a Cozmo con flecha de orientación.
     const rx = toCanvasX(pose.x_mm);
     const ry = toCanvasY(pose.y_mm);
     const ang = Number(pose.angle_rad || 0);
@@ -360,8 +532,9 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.dataset.exprName = expr.name;
+      btn.dataset.perm = "robot:control";
       btn.className = `btn oled-btn robot-action${expr.name === state.oledCurrent ? " active" : ""}`;
-      btn.disabled = !(state.wsConnected && state.robotConnected);
+      btn.disabled = !(state.wsConnected && state.robotConnected && hasPerm("robot:control"));
 
       const title = document.createElement("span");
       title.className = "oled-btn-name";
@@ -412,16 +585,26 @@
     if (!snap) {
       return;
     }
+    if (snap.auth) {
+      setAuthUser(snap.auth);
+    }
     state.robotConnected = Boolean(snap.robot_connected);
     state.cameraEnabled = Boolean(snap.camera_enabled);
     state.safetyState = snap.safety_state || "uncalibrated";
     state.irLightMode = snap.ir_light_mode || "auto";
+    state.irLightOn = Boolean(snap.ir_light_on);
     state.surfaceProfile = snap.surface_profile || null;
     state.telemetry = snap.telemetry || null;
     state.map = snap.map || null;
     if (snap.oled) {
       state.oledCurrent = snap.oled.current || "neutral";
       state.oledExpressions = Array.isArray(snap.oled.expressions) ? snap.oled.expressions : [];
+    }
+    if (snap.audio) {
+      state.audio = snap.audio;
+    }
+    if (snap.lights) {
+      state.lights = snap.lights;
     }
     if (snap.settings) {
       if (snap.settings["safety.max_drive_speed_mmps"] !== undefined) {
@@ -444,6 +627,8 @@
     renderTelemetry();
     renderMap();
     renderOledButtons();
+    renderAudioPanel();
+    renderLightsPanel();
     renderLogs();
   }
 
@@ -458,6 +643,7 @@
       state.robotConnected = Boolean(payload.robot_connected);
       state.safetyState = payload.safety_state || state.safetyState;
       state.irLightMode = payload.ir_light_mode || state.irLightMode;
+      state.irLightOn = Boolean(payload.ir_light_on);
       state.telemetry = payload.telemetry || state.telemetry;
       renderConnectionState();
       renderTelemetry();
@@ -469,6 +655,10 @@
         dom.cameraPlaceholder.classList.add("hidden");
         dom.camFps.textContent = formatNumber(payload.fps || 0, 1);
         dom.camBrightness.textContent = formatNumber(payload.brightness || 0, 0);
+        if (payload.ir_light_on !== undefined) {
+          state.irLightOn = Boolean(payload.ir_light_on);
+          renderIrIndicator();
+        }
       }
     } else if (type === "map_update") {
       state.map = payload;
@@ -476,6 +666,12 @@
     } else if (type === "oled_update") {
       state.oledCurrent = payload.current || state.oledCurrent;
       updateActiveOledButton();
+    } else if (type === "audio_update") {
+      state.audio = payload;
+      renderAudioPanel();
+    } else if (type === "lights_update") {
+      state.lights = payload;
+      renderLightsPanel();
     } else if (type === "safety_alert") {
       if (payload.safety_state) {
         state.safetyState = payload.safety_state;
@@ -495,7 +691,30 @@
     }
   }
 
+  function stopWebSocket() {
+    if (state.reconnectTimer) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
+    if (state.heartbeatTimer) {
+      clearInterval(state.heartbeatTimer);
+      state.heartbeatTimer = null;
+    }
+    if (state.ws) {
+      try {
+        state.ws.close(1000, "logout");
+      } catch (_err) {
+        // Ignora error al cerrar.
+      }
+      state.ws = null;
+    }
+    state.wsConnected = false;
+  }
+
   function scheduleReconnect() {
+    if (!state.authenticated) {
+      return;
+    }
     if (state.reconnectTimer) {
       clearTimeout(state.reconnectTimer);
     }
@@ -518,6 +737,9 @@
   }
 
   function connectWebSocket() {
+    if (!state.authenticated) {
+      return;
+    }
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
     const qs = new URLSearchParams({ locale: state.locale });
     if (accessToken) {
@@ -542,10 +764,19 @@
       }
     });
 
-    ws.addEventListener("close", () => {
+    ws.addEventListener("close", (evt) => {
       state.wsConnected = false;
       if (state.heartbeatTimer) {
         clearInterval(state.heartbeatTimer);
+      }
+      // Si el servidor revocó la sesión (4401/4403), volver al formulario de acceso.
+      if (evt.code === 4401 || evt.code === 4403) {
+        state.authenticated = false;
+        setAuthUser(null);
+        stopWebSocket();
+        renderAuthGate();
+        showAuthError(t("web.auth.unauthorized"));
+        return;
       }
       renderConnectionState();
       scheduleReconnect();
@@ -557,6 +788,9 @@
   }
 
   function startHoldDrive(direction) {
+    if (!hasPerm("robot:control")) {
+      return;
+    }
     if (!direction || direction === "stop") {
       stopHoldDrive();
       return;
@@ -570,7 +804,6 @@
     if (state.driveRenewTimer) {
       clearInterval(state.driveRenewTimer);
     }
-    // Renueva el dead-man lease cada 700 ms (el servidor NO reenvía UDP si la velocidad no cambia).
     state.driveRenewTimer = setInterval(() => {
       if (state.activeDriveDirection) {
         sendCommand("drive_start", { direction: state.activeDriveDirection });
@@ -590,7 +823,207 @@
     }
   }
 
+  async function checkAuthStatus() {
+    const qs = accessToken ? `?token=${encodeURIComponent(accessToken)}` : "";
+    const res = await fetch(`/api/auth/status${qs}`);
+    if (!res.ok) {
+      return;
+    }
+    const data = await res.json();
+    state.authenticated = Boolean(data.authenticated);
+    state.needsSetup = Boolean(data.needs_setup);
+    setAuthUser(data.user || null);
+    renderAuthGate();
+    if (state.authenticated) {
+      connectWebSocket();
+    }
+  }
+
+  async function submitAuthForm() {
+    showAuthError("");
+    const username = dom.authUsername.value.trim();
+    const password = dom.authPassword.value;
+    if (state.needsSetup) {
+      const confirmPw = dom.authPasswordConfirm.value;
+      if (password !== confirmPw) {
+        showAuthError(t("web.auth.password_mismatch"));
+        return;
+      }
+    }
+    const endpoint = state.needsSetup ? "/api/auth/setup" : "/api/auth/login";
+    const payload = state.needsSetup
+      ? { username, display_name: dom.authDisplayName.value.trim() || username, password }
+      : { username, password };
+
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const detail = data.detail || {};
+      showAuthError(detail.message || t("web.auth.invalid_credentials"));
+      return;
+    }
+    dom.authPassword.value = "";
+    dom.authPasswordConfirm.value = "";
+    state.authenticated = true;
+    state.needsSetup = false;
+    setAuthUser(data.user || null);
+    renderAuthGate();
+    connectWebSocket();
+  }
+
+  async function doLogout() {
+    stopHoldDrive();
+    stopWebSocket();
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    state.authenticated = false;
+    setAuthUser(null);
+    await checkAuthStatus();
+  }
+
+  function showUsersBanner(msg, isDanger = false) {
+    if (!msg) {
+      dom.usersModalBanner.classList.add("hidden");
+      dom.usersModalBanner.textContent = "";
+      return;
+    }
+    dom.usersModalBanner.textContent = msg;
+    dom.usersModalBanner.classList.toggle("alert-danger", isDanger);
+    dom.usersModalBanner.classList.remove("hidden");
+  }
+
+  async function loadUsersAndAudit() {
+    showUsersBanner("");
+    const [uRes, aRes] = await Promise.all([
+      fetch("/api/users"),
+      hasPerm("audit:view") ? fetch("/api/audit?limit=25") : Promise.resolve(null),
+    ]);
+    if (uRes.ok) {
+      const uData = await uRes.json();
+      dom.usersList.innerHTML = "";
+      (uData.users || []).forEach((user) => {
+        const row = document.createElement("div");
+        row.className = "user-row";
+
+        const info = document.createElement("div");
+        info.className = "user-row-info";
+        const title = document.createElement("strong");
+        title.textContent = `${user.username} (${user.display_name})`;
+        const meta = document.createElement("span");
+        meta.className = "user-row-meta";
+        const statusTxt = t(user.is_active ? "common.active" : "common.inactive");
+        meta.textContent = `${(user.roles || []).join(", ")} · ${statusTxt}`;
+        info.appendChild(title);
+        info.appendChild(meta);
+
+        const actions = document.createElement("div");
+        actions.className = "action-group";
+
+        const btnToggle = document.createElement("button");
+        btnToggle.type = "button";
+        btnToggle.className = "btn btn-secondary btn-sm";
+        btnToggle.textContent = t(user.is_active ? "web.auth.btn_disable" : "web.auth.btn_enable");
+        btnToggle.addEventListener("click", async () => {
+          const r = await fetch(`/api/users/${user.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ is_active: !user.is_active }),
+          });
+          if (!r.ok) {
+            const err = await r.json().catch(() => ({}));
+            showUsersBanner((err.detail && err.detail.message) || "Error", true);
+            return;
+          }
+          await loadUsersAndAudit();
+        });
+
+        const btnRevoke = document.createElement("button");
+        btnRevoke.type = "button";
+        btnRevoke.className = "btn btn-warning btn-sm";
+        btnRevoke.textContent = t("web.auth.btn_revoke");
+        btnRevoke.addEventListener("click", async () => {
+          await fetch(`/api/users/${user.id}/revoke-sessions`, { method: "POST" });
+          await loadUsersAndAudit();
+        });
+
+        actions.appendChild(btnToggle);
+        actions.appendChild(btnRevoke);
+        row.appendChild(info);
+        row.appendChild(actions);
+        dom.usersList.appendChild(row);
+      });
+    }
+
+    if (aRes && aRes.ok) {
+      const aData = await aRes.json();
+      dom.auditList.innerHTML = "";
+      (aData.events || []).forEach((ev) => {
+        const li = document.createElement("li");
+        li.className = "log-item";
+        const txt = document.createElement("span");
+        txt.textContent = `[${ev.event_type}] ${ev.username || "-"} — ${ev.detail}`;
+        const meta = document.createElement("span");
+        meta.className = "log-meta";
+        meta.textContent = `${ev.ip_address} · ${ev.created_at}`;
+        li.appendChild(txt);
+        li.appendChild(meta);
+        dom.auditList.appendChild(li);
+      });
+    }
+  }
+
   function bindEvents() {
+    dom.btnAuthSubmit.addEventListener("click", submitAuthForm);
+    dom.authPassword.addEventListener("keydown", (evt) => {
+      if (evt.key === "Enter") {
+        submitAuthForm();
+      }
+    });
+    dom.authPasswordConfirm.addEventListener("keydown", (evt) => {
+      if (evt.key === "Enter") {
+        submitAuthForm();
+      }
+    });
+    dom.authLocaleSelect.addEventListener("change", async () => {
+      await loadTranslations(dom.authLocaleSelect.value);
+    });
+    dom.btnLogout.addEventListener("click", doLogout);
+
+    dom.btnOpenUsers.addEventListener("click", async () => {
+      dom.usersModal.classList.remove("hidden");
+      await loadUsersAndAudit();
+    });
+    const closeUsers = () => dom.usersModal.classList.add("hidden");
+    dom.btnCloseUsers.addEventListener("click", closeUsers);
+    dom.btnCloseUsersFooter.addEventListener("click", closeUsers);
+
+    dom.btnAddUser.addEventListener("click", async () => {
+      showUsersBanner("");
+      const res = await fetch("/api/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: dom.newUsername.value.trim(),
+          display_name: dom.newDisplayName.value.trim(),
+          password: dom.newUserPassword.value,
+          roles: [dom.newUserRole.value],
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showUsersBanner((data.detail && data.detail.message) || "Error", true);
+        return;
+      }
+      dom.newUsername.value = "";
+      dom.newDisplayName.value = "";
+      dom.newUserPassword.value = "";
+      await loadUsersAndAudit();
+      showUsersBanner(t("web.auth.user_created_ok"), false);
+    });
+
     dom.btnToggleRobot.addEventListener("click", () => {
       showSafetyBanner("");
       sendCommand(state.robotConnected ? "robot_disconnect" : "robot_connect");
@@ -676,6 +1109,34 @@
       });
     });
 
+    document.querySelectorAll(".audio-mode-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        sendCommand("set_audio_mode", { mode: btn.dataset.audioMode });
+      });
+    });
+
+    dom.audioVolumeRange.addEventListener("input", () => {
+      dom.audioVolumeVal.textContent = `${dom.audioVolumeRange.value}%`;
+    });
+    dom.audioVolumeRange.addEventListener("change", () => {
+      sendCommand("set_audio_volume", { volume: Number(dom.audioVolumeRange.value) });
+    });
+
+    dom.btnSpeakTts.addEventListener("click", () => {
+      const text = dom.ttsTextInput.value.trim();
+      if (!text) {
+        return;
+      }
+      sendCommand("speak_tts", { text });
+    });
+
+    dom.btnApplyCustomLight.addEventListener("click", () => {
+      sendCommand("set_backpack_rgb", {
+        hex: dom.customLightColor.value,
+        pulse: Boolean(dom.customLightPulse.checked),
+      });
+    });
+
     const keyToDir = {
       w: "forward",
       arrowup: "forward",
@@ -688,7 +1149,7 @@
     };
 
     window.addEventListener("keydown", (event) => {
-      if (event.repeat) {
+      if (!state.authenticated || event.repeat) {
         return;
       }
       const tag = event.target && event.target.tagName ? event.target.tagName.toLowerCase() : "";
@@ -707,6 +1168,9 @@
     });
 
     window.addEventListener("keyup", (event) => {
+      if (!state.authenticated) {
+        return;
+      }
       const key = event.key.toLowerCase();
       if (Object.prototype.hasOwnProperty.call(keyToDir, key) && state.activeDriveDirection === keyToDir[key]) {
         event.preventDefault();
@@ -721,7 +1185,7 @@
   async function init() {
     bindEvents();
     await loadTranslations(state.locale);
-    connectWebSocket();
+    await checkAuthStatus();
   }
 
   init();

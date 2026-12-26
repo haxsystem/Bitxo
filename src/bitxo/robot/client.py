@@ -16,6 +16,18 @@ import numpy as np
 
 from bitxo.db.repositories import InteractionLogRepository, SettingsRepository
 from bitxo.i18n import Translator
+from bitxo.robot.audio import (
+    COZMO_AUDIO_FRAME_PERIOD_S,
+    AudioUnavailableError,
+    CozmoAudioEngine,
+    load_wav_to_cozmo_frames,
+)
+from bitxo.robot.lights import (
+    BACKPACK_LIGHT_PRESETS,
+    BackpackLightSpec,
+    build_custom_light_spec,
+    get_backpack_preset,
+)
 from bitxo.robot.oled import OledExpressionEngine, frame_to_pil_image
 from bitxo.robot.safety import (
     CalibrationOutcome,
@@ -68,6 +80,12 @@ class RobotTransport(Protocol):
 
     def play_audio(self, wav_path: str) -> None: ...
 
+    def set_volume(self, level_u16: int) -> None: ...
+
+    def play_audio_frames(self, frames: list[bytes]) -> None: ...
+
+    def set_backpack_light(self, spec: BackpackLightSpec) -> None: ...
+
 
 class PyCozmoTransport:
     """Adaptador real sobre PyCozmo para comunicarse con Cozmo 1.0 vía Wi-Fi."""
@@ -86,6 +104,9 @@ class PyCozmoTransport:
         self._rle_lock = threading.Lock()
         self._rle_cache: OrderedDict[bytes, bytes] = OrderedDict()
         self._rle_cache_max = 64
+        self._last_rle_buf: bytes | None = None
+        self._audio_lock = threading.Lock()
+        self._audio_cancel = threading.Event()
         self._drive_cancel = threading.Event()
         self._on_disconnect: Callable[[str], None] | None = None
 
@@ -148,12 +169,20 @@ class PyCozmoTransport:
 
             send_thread.ack = _fixed_ack
 
-        # Fix 3: Ping siempre sale inmediato sin quedar atrapado detrás de SendWindow llena.
+        # Fix 3: Ping siempre sale inmediato sin quedar atrapado detrás de SendWindow llena,
+        # pero NUNCA después de Disconnect (en Cozmo enviar paquetes tras Disconnect puede
+        # provocar reboot o reversión a firmware FACTORY).
         if conn is not None and hasattr(send_thread, "_send_ping") and hasattr(conn, "_send_ping"):
             orig_conn = conn
 
             def _oob_send_ping() -> None:
                 try:
+                    if (
+                        getattr(send_thread, "disconnected", False)
+                        or getattr(send_thread, "stop_flag", False)
+                        or getattr(orig_conn, "state", None) != getattr(orig_conn, "CONNECTED", None)
+                    ):
+                        return
                     import pycozmo as _pc
 
                     pkt = _pc.protocol_encoder.Ping(
@@ -245,6 +274,7 @@ class PyCozmoTransport:
 
     def disconnect(self) -> None:
         self._drive_cancel.set()
+        self._audio_cancel.set()
         cli = self._cli
         if cli is None:
             return
@@ -255,6 +285,11 @@ class PyCozmoTransport:
         except Exception:
             pass
         try:
+            conn = getattr(cli, "conn", None)
+            st = getattr(conn, "send_thread", None)
+            if st is not None:
+                # Bloquea Pings OOB antes de enviar Disconnect para evitar paquetes post-Disconnect.
+                st.disconnected = True
             cli.disconnect()
             cli.stop()
         except Exception:
@@ -335,16 +370,66 @@ class PyCozmoTransport:
         cli = self._require_client()
         pycozmo = self._pycozmo
         buf = self._encode_rle_cached(frame_128x32)
+        self._last_rle_buf = buf
         silence_pkt = pycozmo.protocol_encoder.OutputSilence()
         img_pkt = pycozmo.protocol_encoder.DisplayImage(image=buf)
         with self._send_lock:
             cli.conn.send(silence_pkt)
             cli.conn.send(img_pkt)
 
-    def play_audio(self, wav_path: str) -> None:
+    def set_volume(self, level_u16: int) -> None:
         cli = self._require_client()
+        clamped = max(0, min(65535, int(level_u16)))
         with self._send_lock:
-            cli.play_audio(wav_path)
+            cli.set_volume(clamped)
+
+    def play_audio_frames(self, frames: list[bytes]) -> None:
+        """Envía paquetes OutputAudio bajo demanda a 30 FPS sin reactivar anim_controller."""
+        if not frames:
+            return
+        cli = self._require_client()
+        pycozmo = self._pycozmo
+        # Interrumpe cualquier audio previo y serializa la nueva reproducción.
+        self._audio_cancel.set()
+        with self._audio_lock:
+            self._audio_cancel.clear()
+            next_tick = time.perf_counter()
+            for chunk in frames:
+                if self._audio_cancel.is_set() or self._cli is None:
+                    break
+                audio_pkt = pycozmo.protocol_encoder.OutputAudio(samples=chunk)
+                with self._send_lock:
+                    cli.conn.send(audio_pkt)
+                    if self._last_rle_buf is not None:
+                        cli.conn.send(pycozmo.protocol_encoder.DisplayImage(image=self._last_rle_buf))
+                next_tick += COZMO_AUDIO_FRAME_PERIOD_S
+                sleep_s = next_tick - time.perf_counter()
+                if sleep_s > 0:
+                    if self._audio_cancel.wait(timeout=sleep_s):
+                        break
+            if self._cli is not None:
+                with self._send_lock:
+                    cli.conn.send(pycozmo.protocol_encoder.OutputSilence())
+
+    def play_audio(self, wav_path: str) -> None:
+        frames = load_wav_to_cozmo_frames(wav_path)
+        self.play_audio_frames(frames)
+
+    def set_backpack_light(self, spec: BackpackLightSpec) -> None:
+        cli = self._require_client()
+        pycozmo = self._pycozmo
+        on_color = pycozmo.lights.Color(rgb=spec.on_rgb).to_int16()
+        off_color = pycozmo.lights.Color(rgb=spec.effective_off_rgb).to_int16()
+        state = pycozmo.protocol_encoder.LightState(
+            on_color=on_color,
+            off_color=off_color,
+            on_frames=spec.on_frames,
+            off_frames=spec.off_frames,
+            transition_on_frames=spec.transition_on_frames,
+            transition_off_frames=spec.transition_off_frames,
+        )
+        with self._send_lock:
+            cli.set_all_backpack_lights(state)
 
 
 @dataclass(frozen=True)
@@ -447,6 +532,14 @@ class BitxoRobotClient:
         self._camera_enabled: bool = False
         self._continuous_drive_deadline: float = 0.0
         self._continuous_drive_speeds: tuple[float, float] = (0.0, 0.0)
+        self.audio_engine = CozmoAudioEngine()
+        self._audio_mode: str = str(settings.get("audio.mode"))
+        self._audio_volume: int = max(0, min(100, int(settings.get("audio.volume"))))
+        self._backpack_preset: str = str(settings.get("lights.backpack_preset"))
+        self._backpack_spec: BackpackLightSpec = (
+            BACKPACK_LIGHT_PRESETS.get(self._backpack_preset)
+            or BACKPACK_LIGHT_PRESETS["idle_blue"]
+        )
 
         if hasattr(self.transport, "set_disconnect_handler"):
             self.transport.set_disconnect_handler(self._handle_unexpected_disconnect)
@@ -476,6 +569,18 @@ class BitxoRobotClient:
     @property
     def camera_enabled(self) -> bool:
         return self._camera_enabled
+
+    @property
+    def audio_mode(self) -> str:
+        return self._audio_mode
+
+    @property
+    def audio_volume(self) -> int:
+        return self._audio_volume
+
+    @property
+    def backpack_light(self) -> BackpackLightSpec:
+        return self._backpack_spec
 
     def set_reflex_callback(self, callback: Callable[[ReflexDirective], None] | None) -> None:
         self._on_reflex_callback = callback
@@ -531,9 +636,87 @@ class BitxoRobotClient:
             self._watchdog_thread.start()
 
         self.show_expression("neutral", transition_steps=1)
+        self._apply_initial_audio_and_lights()
         self._start_oled_warmup()
         if enable_camera:
             self.enable_camera_stream(True)
+
+    def _apply_initial_audio_and_lights(self) -> None:
+        try:
+            self._apply_volume_hw(self._audio_volume)
+        except Exception as exc:
+            LOGGER.debug("No se pudo aplicar volumen inicial: %s", exc)
+        try:
+            self._apply_backpack_hw(self._backpack_spec)
+        except Exception as exc:
+            LOGGER.debug("No se pudo aplicar luz RGB inicial del lomo: %s", exc)
+
+    def _apply_volume_hw(self, percent: int) -> None:
+        if hasattr(self.transport, "set_volume"):
+            level_u16 = int(round((max(0, min(100, percent)) / 100.0) * 65535))
+            self.transport.set_volume(level_u16)
+
+    def _apply_backpack_hw(self, spec: BackpackLightSpec) -> None:
+        if hasattr(self.transport, "set_backpack_light"):
+            self.transport.set_backpack_light(spec)
+
+    def set_audio_volume(self, percent: int) -> int:
+        clamped = max(0, min(100, int(percent)))
+        self._audio_volume = clamped
+        self.settings.set("audio.volume", clamped)
+        if self._connected:
+            self._apply_volume_hw(clamped)
+        return clamped
+
+    def set_audio_mode(self, mode: str) -> str:
+        normalized = mode.strip().lower()
+        if normalized not in ("silent", "sfx", "tts", "all"):
+            raise ValueError(f"Modo de audio inválido: '{mode}'. Usa silent, sfx, tts o all.")
+        self._audio_mode = normalized
+        self.settings.set("audio.mode", normalized)
+        return normalized
+
+    def play_sfx(self, effect_code: str, *, force: bool = False) -> bool:
+        """Reproduce un SFX robótico en el parlante de Cozmo respetando audio.mode."""
+        if not self._connected:
+            raise RobotConnectionError(self.translator.t("web.robot.not_connected_error"))
+        if not force and self._audio_mode not in ("sfx", "all"):
+            return False
+        if not hasattr(self.transport, "play_audio_frames"):
+            raise AudioUnavailableError("El transporte activo no soporta salida de audio.")
+        frames = self.audio_engine.get_sfx_frames(effect_code)
+        self._apply_volume_hw(self._audio_volume)
+        self.transport.play_audio_frames(frames)
+        return True
+
+    def speak_tts(self, text: str) -> bool:
+        """Sintetiza y reproduce voz en español con Piper TTS en Cozmo (sin fallback silencioso)."""
+        if not self._connected:
+            raise RobotConnectionError(self.translator.t("web.robot.not_connected_error"))
+        if self._audio_mode not in ("tts", "all"):
+            return False
+        voice = self.settings.get_str("audio.tts_voice")
+        frames = self.audio_engine.synthesize_tts_frames(text, voice=voice)
+        self._apply_volume_hw(self._audio_volume)
+        self.transport.play_audio_frames(frames)
+        return True
+
+    def set_backpack_preset(self, preset_code: str) -> BackpackLightSpec:
+        spec = get_backpack_preset(preset_code)
+        self._backpack_preset = spec.code
+        self._backpack_spec = spec
+        self.settings.set("lights.backpack_preset", spec.code)
+        if self._connected:
+            self._apply_backpack_hw(spec)
+        return spec
+
+    def set_backpack_rgb(self, r: int, g: int, b: int, *, pulse: bool = False) -> BackpackLightSpec:
+        spec = build_custom_light_spec(r, g, b, pulse=pulse)
+        self._backpack_preset = spec.code
+        self._backpack_spec = spec
+        if self._connected:
+            self._apply_backpack_hw(spec)
+        return spec
 
     def _start_oled_warmup(self) -> None:
         """Precalcula frames y buffers RLE en segundo plano para que el primer clic sea inmediato."""
@@ -859,6 +1042,17 @@ class BitxoRobotClient:
     def _run_cliff_reflex_worker(self, directive: ReflexDirective) -> None:
         try:
             self.show_expression("cliff_panic", transition_steps=1)
+            try:
+                self._apply_backpack_hw(BACKPACK_LIGHT_PRESETS["alert_red"])
+            except Exception:
+                pass
+            if self._audio_mode in ("sfx", "all"):
+                threading.Thread(
+                    target=self._safe_play_reflex_sfx,
+                    args=("alert_soft",),
+                    name="bitxo-reflex-sfx",
+                    daemon=True,
+                ).start()
 
             validation = self.guardian.validate_drive_command(
                 lwheel_speed_mmps=-directive.retreat_speed_mmps,
@@ -897,6 +1091,13 @@ class BitxoRobotClient:
             with self._lock:
                 self._retreat_in_progress = False
                 self._reflex_idle_event.set()
+
+    def _safe_play_reflex_sfx(self, effect_code: str) -> None:
+        try:
+            if self._connected:
+                self.play_sfx(effect_code)
+        except Exception as exc:
+            LOGGER.debug("Error reproduciendo SFX de reflejo: %s", exc)
 
     def wait_for_reflex_idle(self, timeout_s: float = 2.0) -> bool:
         """Espera a que finalice cualquier retroceso reflejo en segundo plano."""

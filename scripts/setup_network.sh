@@ -94,13 +94,17 @@ fi
 # Regla crítica:
 # - wlan0 NUNCA toma la ruta por defecto (preserva internet vía eth0).
 # - wifi.powersave 2 desactiva ahorro de energía en BCM43438 (evita cortes de >5 s / COZMO 01).
+# - 802-11-wireless.mtu 1500 ignora el DHCP Option 26 (MTU 576) de Cozmo para que
+#   paquetes grandes (OutputAudio 744 B, FirmwareUpdate 1024 B) no se fragmenten ni se pierdan.
 nmcli connection modify "${PROFILE_NAME}" \
   ipv4.method auto \
   ipv4.never-default yes \
   ipv4.ignore-auto-dns yes \
   ipv6.method ignore \
+  802-11-wireless.mtu 1500 \
   802-11-wireless.powersave 2 \
   connection.autoconnect yes \
+  connection.autoconnect-retries 0 \
   connection.autoconnect-priority 100
 
 if command -v iw >/dev/null 2>&1; then

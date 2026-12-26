@@ -6,6 +6,7 @@ import argparse
 import logging
 import sys
 
+from bitxo.auth import AuthService
 from bitxo.config import load_runtime_config
 from bitxo.db import (
     Database,
@@ -97,6 +98,7 @@ def main(argv: list[str] | None = None) -> int:
         logs=logs_repo,
         translator=translator,
     )
+    auth_service = AuthService(db, settings, env_access_token=runtime.access_token)
     hub = BitxoWebHub(
         robot=robot,
         settings=settings,
@@ -104,11 +106,13 @@ def main(argv: list[str] | None = None) -> int:
         robot_state_repo=state_repo,
         logs=logs_repo,
         translator=translator,
+        auth=auth_service,
     )
 
     try:
         app = create_app(
             hub=hub,
+            auth=auth_service,
             runtime=runtime,
             translator=translator,
             auto_connect_robot=not args.no_auto_connect,

@@ -1,5 +1,17 @@
-"""Módulo de control de hardware, telemetría, anticaídas y OLED para Cozmo 1.0."""
+"""Módulo de control de hardware, telemetría, anticaídas, OLED, audio y luces para Cozmo 1.0."""
 
+from bitxo.robot.audio import (
+    COZMO_AUDIO_FRAME_PERIOD_S,
+    COZMO_AUDIO_FRAME_SAMPLES,
+    COZMO_SAMPLE_RATE,
+    SFX_DEFINITIONS,
+    AudioUnavailableError,
+    CozmoAudioEngine,
+    encode_pcm16_to_mulaw_bytes,
+    load_wav_to_cozmo_frames,
+    pcm16_to_cozmo_frames,
+    synthesize_sfx_pcm,
+)
 from bitxo.robot.client import (
     BitxoRobotClient,
     CameraFramePacket,
@@ -8,6 +20,13 @@ from bitxo.robot.client import (
     RobotConnectionError,
     RobotTransport,
     encode_camera_image,
+)
+from bitxo.robot.lights import (
+    BACKPACK_LIGHT_PRESETS,
+    BackpackLightSpec,
+    build_custom_light_spec,
+    get_backpack_preset,
+    parse_hex_color,
 )
 from bitxo.robot.oled import OledExpressionEngine, downsample_for_cozmo, frame_to_pil_image, render_ascii
 from bitxo.robot.safety import (
@@ -31,11 +50,18 @@ from bitxo.robot.telemetry import (
 )
 
 __all__ = [
+    "AudioUnavailableError",
+    "BACKPACK_LIGHT_PRESETS",
+    "BackpackLightSpec",
     "BatteryAssessment",
     "BitxoRobotClient",
+    "COZMO_AUDIO_FRAME_PERIOD_S",
+    "COZMO_AUDIO_FRAME_SAMPLES",
+    "COZMO_SAMPLE_RATE",
     "CalibrationOutcome",
     "CameraFramePacket",
     "CliffSafetyGuardian",
+    "CozmoAudioEngine",
     "DriveOutcome",
     "DriveValidation",
     "GridCoord",
@@ -48,14 +74,22 @@ __all__ = [
     "RobotStatusFlag",
     "RobotTelemetry",
     "RobotTransport",
+    "SFX_DEFINITIONS",
     "SafetyVerdict",
     "SpatialGuardMap",
     "assess_battery",
+    "build_custom_light_spec",
     "downsample_for_cozmo",
     "encode_camera_image",
+    "encode_pcm16_to_mulaw_bytes",
     "extract_cliff_channels",
     "extract_cliff_value",
     "frame_to_pil_image",
+    "get_backpack_preset",
+    "load_wav_to_cozmo_frames",
+    "parse_hex_color",
+    "pcm16_to_cozmo_frames",
     "render_ascii",
+    "synthesize_sfx_pcm",
     "telemetry_from_pycozmo_packet",
 ]

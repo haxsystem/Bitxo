@@ -82,6 +82,15 @@ class _DeterministicMockTransport:
     def play_audio(self, wav_path: str) -> None:
         pass
 
+    def set_volume(self, level_u16: int) -> None:
+        pass
+
+    def play_audio_frames(self, frames: list[bytes]) -> None:
+        pass
+
+    def set_backpack_light(self, spec: Any) -> None:
+        pass
+
 
 def _make_telemetry(x_mm: float, cliff_raw: float, voltage: float = 3.92) -> RobotTelemetry:
     return RobotTelemetry(
@@ -261,6 +270,51 @@ class TestBitxoRobotClient(unittest.TestCase):
         # ACK real (seq=10 avanza expected_seq -> 11): SÍ actualiza last_ack_time.
         cli.conn.send_thread.ack(10, 51)
         self.assertGreater(cli.conn.send_thread.last_ack_time, 100.0)
+
+    def test_oob_ping_never_sends_after_disconnect(self) -> None:
+        sent_pings: list[Any] = []
+
+        class _FakeSendThread:
+            def __init__(self):
+                self.disconnected = False
+                self.stop_flag = False
+                self.outgoing_packets = 0
+
+            def _send_frame(self, pkts, first_seq, seq, last_ack):
+                pass
+
+            def _send_ping(self, pkt):
+                sent_pings.append(pkt)
+
+        class _FakeConn:
+            CONNECTED = 2
+
+            def __init__(self):
+                self.state = 2
+                self.ping_counter = 0
+                self.send_thread = _FakeSendThread()
+
+            def _send_ping(self):
+                pass
+
+        class _FakeCli:
+            def __init__(self):
+                self.conn = _FakeConn()
+
+        cli = _FakeCli()
+        PyCozmoTransport._apply_pycozmo_protocol_fixes(cli)
+
+        # Con disconnected=True, _oob_send_ping debe abortar sin emitir ningún paquete.
+        cli.conn.send_thread.disconnected = True
+        cli.conn._send_ping()
+        self.assertEqual(len(sent_pings), 0)
+        self.assertEqual(cli.conn.ping_counter, 0)
+
+        # Con estado distinto de CONNECTED, también aborta.
+        cli.conn.send_thread.disconnected = False
+        cli.conn.state = 0
+        cli.conn._send_ping()
+        self.assertEqual(len(sent_pings), 0)
 
 
 if __name__ == "__main__":

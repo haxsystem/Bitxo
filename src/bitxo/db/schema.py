@@ -119,6 +119,127 @@ CREATE INDEX IF NOT EXISTS idx_interaction_logs_created
     ON interaction_logs (created_at DESC);
 """
 
+SCHEMA_VERSION_2_SQL = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    display_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_login_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS roles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    name_key TEXT NOT NULL,
+    description_key TEXT NOT NULL,
+    is_system INTEGER NOT NULL DEFAULT 1 CHECK (is_system IN (0, 1)),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS permissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    description_key TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS role_permissions (
+    role_id INTEGER NOT NULL,
+    permission_id INTEGER NOT NULL,
+    PRIMARY KEY (role_id, permission_id),
+    FOREIGN KEY (role_id) REFERENCES roles(id) ON DELETE CASCADE,
+    FOREIGN KEY (permission_id) REFERENCES permissions(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS user_roles (
+    user_id INTEGER NOT NULL,
+    role_id INTEGER NOT NULL,
+    PRIMARY KEY (user_id, role_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (role_id) REFERENCES roles(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS auth_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    ip_address TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS auth_audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    user_id INTEGER,
+    ip_address TEXT NOT NULL DEFAULT '',
+    success INTEGER NOT NULL CHECK (success IN (0, 1)),
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_user_active
+    ON auth_sessions (user_id, revoked_at, expires_at);
+CREATE INDEX IF NOT EXISTS idx_auth_audit_created
+    ON auth_audit_logs (created_at DESC);
+"""
+
+# Catálogo dinámico de permisos ACL administrables desde SQLite.
+DEFAULT_PERMISSIONS: list[tuple[str, str]] = [
+    ("panel:view", "acl.perm.panel_view"),
+    ("robot:control", "acl.perm.robot_control"),
+    ("robot:calibrate", "acl.perm.robot_calibrate"),
+    ("audio:manage", "acl.perm.audio_manage"),
+    ("lights:manage", "acl.perm.lights_manage"),
+    ("autonomy:manage", "acl.perm.autonomy_manage"),
+    ("toys:manage", "acl.perm.toys_manage"),
+    ("games:manage", "acl.perm.games_manage"),
+    ("settings:manage", "acl.perm.settings_manage"),
+    ("users:manage", "acl.perm.users_manage"),
+    ("audit:view", "acl.perm.audit_view"),
+]
+
+# Roles base que agrupan capacidades (la autorización evalúa permisos, no nombres de rol).
+DEFAULT_ROLES: list[tuple[str, str, str, list[str]]] = [
+    (
+        "admin",
+        "acl.role.admin.name",
+        "acl.role.admin.desc",
+        [perm for perm, _ in DEFAULT_PERMISSIONS],
+    ),
+    (
+        "operator",
+        "acl.role.operator.name",
+        "acl.role.operator.desc",
+        [
+            "panel:view",
+            "robot:control",
+            "robot:calibrate",
+            "audio:manage",
+            "lights:manage",
+            "autonomy:manage",
+            "toys:manage",
+            "games:manage",
+        ],
+    ),
+    (
+        "viewer",
+        "acl.role.viewer.name",
+        "acl.role.viewer.desc",
+        ["panel:view"],
+    ),
+]
+
 # Parámetros iniciales versionados que se siembran en BD para administración dinámica.
 DEFAULT_SETTINGS: dict[str, tuple[Any, str]] = {
     "locale": ("es-419", "Idioma principal del sistema (es-419 / en-US)."),
@@ -128,8 +249,15 @@ DEFAULT_SETTINGS: dict[str, tuple[Any, str]] = {
     "personality.default_sarcasm": (0.75, "Nivel base de sarcasmo (0.0 a 1.0)."),
     "sign_language.standard": ("LSCh", "Estándar principal de lengua de señas (Lengua de Señas Chilena)."),
     "audio.mode": ("all", "Modo de salida de audio: silent, sfx, tts o all (sfx + tts)."),
+    "audio.volume": (65, "Volumen del parlante de Cozmo (0 a 100%)."),
+    "audio.output_device": ("cozmo_speaker", "Dispositivo de salida de audio: cozmo_speaker o pi_speaker."),
     "audio.tts_engine": ("piper", "Motor local de síntesis de voz en español."),
     "audio.tts_voice": ("es_MX-claude-high", "Voz TTS por defecto para Piper."),
+    "lights.backpack_preset": ("idle_blue", "Patrón/color activo para los 5 LEDs RGB del lomo de Cozmo."),
+    "security.session_ttl_hours": (24, "Duración en horas de una sesión autenticada en el panel web."),
+    "security.login_max_attempts": (5, "Máximo de intentos fallidos de inicio de sesión por ventana."),
+    "security.login_window_seconds": (300, "Ventana de bloqueo anti fuerza bruta en segundos."),
+    "security.allowed_origins": ([], "Lista adicional de orígenes HTTPS/HTTP permitidos para WebSocket."),
     "safety.max_drive_speed_mmps": (45.0, "Velocidad máxima segura de desplazamiento en mm/s."),
     "safety.retreat_speed_mmps": (42.0, "Velocidad de retroceso recto de emergencia en mm/s."),
     "safety.retreat_duration_s": (0.85, "Duración del retroceso recto al detectar abismo (s)."),
