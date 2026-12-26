@@ -169,6 +169,22 @@ class PyCozmoTransport:
 
             send_thread.ack = _fixed_ack
 
+            # Fix 3: ACK_TIMEOUT tolerante a jitter Wi-Fi (0,25 s) y retransmisión acotada
+            # (máx. 4 paquetes/ciclo) para evitar tormentas UDP sobre el ESP8266 de Cozmo.
+            send_thread.ACK_TIMEOUT = 0.25
+
+            def _bounded_resend_messages() -> list[tuple[int, Any]]:
+                with lock:
+                    pkts = window.get()
+                    last_ack_time = send_thread.last_ack_time
+                    timeout_s = float(getattr(send_thread, "ACK_TIMEOUT", 0.25))
+                    if pkts and last_ack_time and (time.perf_counter() - last_ack_time) > timeout_s:
+                        send_thread.last_ack_time = time.perf_counter()
+                        return pkts[:4]
+                return []
+
+            send_thread._resend_messages = _bounded_resend_messages
+
         # Fix 3: Ping siempre sale inmediato sin quedar atrapado detrás de SendWindow llena,
         # pero NUNCA después de Disconnect (en Cozmo enviar paquetes tras Disconnect puede
         # provocar reboot o reversión a firmware FACTORY).
@@ -224,10 +240,23 @@ class PyCozmoTransport:
         self._apply_pycozmo_mtu_and_seq_fix(cli, safe_payload_limit=480)
         try:
             cli.start()
-            cli.connect()
-            cli.wait_for_robot(timeout=self._timeout_s)
-            # Habilita el pipeline OLED del robot sin activar el bucle interno de 60 pkt/s.
-            cli.conn.send(pycozmo.protocol_encoder.EnableAnimationState())
+            # Reintenta el paquete UDP RESET cada 1,5 s hasta el timeout total para tolerar pérdida Wi-Fi.
+            deadline = time.monotonic() + max(1.5, float(self._timeout_s))
+            connected_ok = False
+            last_exc: Exception | None = None
+            while time.monotonic() < deadline:
+                remaining = max(0.3, min(1.5, deadline - time.monotonic()))
+                cli.connect()
+                try:
+                    cli.wait_for_robot(timeout=remaining)
+                    connected_ok = True
+                    break
+                except Exception as exc:
+                    last_exc = exc
+            if not connected_ok:
+                raise last_exc or TimeoutError("Failed to connect to Cozmo.")
+            # Nota: Client._initialize_robot() ya arranca AnimationController y envía
+            # EnableAnimationState() una sola vez; no duplicarlo evita engine_init.refused.
         except Exception as exc:
             try:
                 cli.disconnect()
@@ -285,12 +314,11 @@ class PyCozmoTransport:
         except Exception:
             pass
         try:
-            conn = getattr(cli, "conn", None)
-            st = getattr(conn, "send_thread", None)
-            if st is not None:
-                # Bloquea Pings OOB antes de enviar Disconnect para evitar paquetes post-Disconnect.
-                st.disconnected = True
+            # cli.disconnect() fija conn.state = IDLE (bloqueando Pings OOB) y encola Disconnect.
+            # NO fijar st.disconnected=True antes, o SendThread saldría sin enviar Disconnect.
             cli.disconnect()
+            # Permite a SendThread vaciar el paquete Disconnect por UDP antes de cerrar el socket.
+            time.sleep(0.15)
             cli.stop()
         except Exception:
             pass
@@ -383,31 +411,75 @@ class PyCozmoTransport:
         with self._send_lock:
             cli.set_volume(clamped)
 
+    @staticmethod
+    def _window_in_flight(cli: Any) -> int:
+        """Retorna cuántos paquetes confiables siguen sin ACK en SendWindow."""
+        conn = getattr(cli, "conn", None)
+        st = getattr(conn, "send_thread", None)
+        window = getattr(st, "window", None)
+        lock = getattr(st, "lock", None)
+        if window is None:
+            return 0
+        if lock is not None:
+            with lock:
+                return int((window.next_seq - window.expected_seq) % window.max_seq)
+        return int((window.next_seq - window.expected_seq) % window.max_seq)
+
     def play_audio_frames(self, frames: list[bytes]) -> None:
-        """Envía paquetes OutputAudio bajo demanda a 30 FPS sin reactivar anim_controller."""
+        """Envía OutputAudio bajo demanda a 30 FPS con backpressure sobre SendWindow.
+
+        - Nunca duplica DisplayImage en cada frame (reduce paquetes y bytes a la mitad).
+        - Nunca lanza ráfagas sin control de flujo (evita saturar el ESP8266 / COZMO 01).
+        """
         if not frames:
             return
         cli = self._require_client()
         pycozmo = self._pycozmo
+        max_in_flight = 6
+        congested_timeout_s = 0.45
+
         # Interrumpe cualquier audio previo y serializa la nueva reproducción.
         self._audio_cancel.set()
         with self._audio_lock:
             self._audio_cancel.clear()
             next_tick = time.perf_counter()
+            aborted_congested = False
             for chunk in frames:
                 if self._audio_cancel.is_set() or self._cli is None:
                     break
+
+                # Control de flujo real: espera si SendWindow tiene >= 6 paquetes sin ACK.
+                if self._window_in_flight(cli) >= max_in_flight:
+                    wait_deadline = time.perf_counter() + congested_timeout_s
+                    while self._window_in_flight(cli) >= max_in_flight:
+                        if self._audio_cancel.is_set() or self._cli is None:
+                            break
+                        if time.perf_counter() >= wait_deadline:
+                            aborted_congested = True
+                            break
+                        self._audio_cancel.wait(timeout=0.02)
+                    next_tick = time.perf_counter()
+
+                if aborted_congested or self._audio_cancel.is_set() or self._cli is None:
+                    if aborted_congested:
+                        LOGGER.warning(
+                            "Audio abortado por backpressure (SendWindow congestionada >= %d paquetes); "
+                            "protegiendo enlace Wi-Fi de Cozmo.",
+                            max_in_flight,
+                        )
+                    break
+
                 audio_pkt = pycozmo.protocol_encoder.OutputAudio(samples=chunk)
                 with self._send_lock:
                     cli.conn.send(audio_pkt)
-                    if self._last_rle_buf is not None:
-                        cli.conn.send(pycozmo.protocol_encoder.DisplayImage(image=self._last_rle_buf))
+
                 next_tick += COZMO_AUDIO_FRAME_PERIOD_S
                 sleep_s = next_tick - time.perf_counter()
                 if sleep_s > 0:
                     if self._audio_cancel.wait(timeout=sleep_s):
                         break
-            if self._cli is not None:
+
+            if self._cli is not None and not aborted_congested:
                 with self._send_lock:
                     cli.conn.send(pycozmo.protocol_encoder.OutputSilence())
 
@@ -443,27 +515,34 @@ class CameraFramePacket:
     brightness: float
     ir_light_on: bool
     timestamp_ms: int
+    gray_small: np.ndarray | None = None
 
 
-def encode_camera_image(image: Any, *, jpeg_quality: int = 72) -> tuple[bytes, int, int, float]:
+def encode_camera_image(
+    image: Any, *, jpeg_quality: int = 72
+) -> tuple[bytes, int, int, float, np.ndarray | None]:
     """Convierte una imagen de cámara (PIL.Image o payload de pruebas) a JPEG liviano."""
     if isinstance(image, dict) and "jpeg_bytes" in image:
+        raw_gray = image.get("gray_small")
+        gray_small = np.asarray(raw_gray, dtype=np.uint8) if raw_gray is not None else None
         return (
             bytes(image["jpeg_bytes"]),
             int(image.get("width", 320)),
             int(image.get("height", 240)),
             float(image.get("brightness", 128.0)),
+            gray_small,
         )
 
     gray = image.convert("L") if hasattr(image, "convert") else image
     width, height = getattr(gray, "size", (320, 240))
     arr = np.asarray(gray, dtype=np.uint8)
     brightness = float(arr.mean()) if arr.size > 0 else 0.0
+    gray_small = arr[::4, ::4].copy() if arr.ndim == 2 and arr.size > 0 else None
 
     quality = max(20, min(95, int(jpeg_quality)))
     buf = io.BytesIO()
     gray.save(buf, format="JPEG", quality=quality, optimize=False)
-    return buf.getvalue(), int(width), int(height), round(brightness, 1)
+    return buf.getvalue(), int(width), int(height), round(brightness, 1), gray_small
 
 
 @dataclass(frozen=True)
@@ -532,6 +611,7 @@ class BitxoRobotClient:
         self._camera_enabled: bool = False
         self._continuous_drive_deadline: float = 0.0
         self._continuous_drive_speeds: tuple[float, float] = (0.0, 0.0)
+        self._last_actuator_move_mono: float = 0.0
         self.audio_engine = CozmoAudioEngine()
         self._audio_mode: str = str(settings.get("audio.mode"))
         self._audio_volume: int = max(0, min(100, int(settings.get("audio.volume"))))
@@ -581,6 +661,10 @@ class BitxoRobotClient:
     @property
     def backpack_light(self) -> BackpackLightSpec:
         return self._backpack_spec
+
+    @property
+    def last_actuator_move_mono(self) -> float:
+        return self._last_actuator_move_mono
 
     def set_reflex_callback(self, callback: Callable[[ReflexDirective], None] | None) -> None:
         self._on_reflex_callback = callback
@@ -685,7 +769,6 @@ class BitxoRobotClient:
         if not hasattr(self.transport, "play_audio_frames"):
             raise AudioUnavailableError("El transporte activo no soporta salida de audio.")
         frames = self.audio_engine.get_sfx_frames(effect_code)
-        self._apply_volume_hw(self._audio_volume)
         self.transport.play_audio_frames(frames)
         return True
 
@@ -748,8 +831,10 @@ class BitxoRobotClient:
             self.transport.stop_all_motors()
         finally:
             self.transport.disconnect()
-            self._connected = False
-            self._ir_light_on = False
+            with self._lock:
+                self._connected = False
+                self._ir_light_on = False
+                self._latest_telemetry = None
 
     def _handle_unexpected_disconnect(self, reason: str) -> None:
         with self._lock:
@@ -761,6 +846,7 @@ class BitxoRobotClient:
             self._stop_workers.set()
             self._camera_wakeup.set()
             last_v = self._latest_telemetry.battery_voltage if self._latest_telemetry else None
+            self._latest_telemetry = None
 
         try:
             self.transport.disconnect()
@@ -869,6 +955,7 @@ class BitxoRobotClient:
             self._continuous_drive_speeds = new_speeds
 
         # Si ya está rodando a la misma velocidad, renovar lease sin reenviar paquetes redundantes.
+        self._last_actuator_move_mono = time.monotonic()
         if not already_same:
             self.transport.drive_wheels(
                 lwheel_speed=new_speeds[0],
@@ -881,6 +968,7 @@ class BitxoRobotClient:
         if not self._connected:
             raise RobotConnectionError(self.translator.t("web.robot.not_connected_error"))
         clamped = max(self.HEAD_MIN_DEG, min(self.HEAD_MAX_DEG, float(angle_deg)))
+        self._last_actuator_move_mono = time.monotonic()
         self.transport.set_head_angle(math.radians(clamped))
         return clamped
 
@@ -888,6 +976,7 @@ class BitxoRobotClient:
         if not self._connected:
             raise RobotConnectionError(self.translator.t("web.robot.not_connected_error"))
         clamped = max(self.LIFT_MIN_MM, min(self.LIFT_MAX_MM, float(height_mm)))
+        self._last_actuator_move_mono = time.monotonic()
         self.transport.set_lift_height(clamped)
         return clamped
 
@@ -941,7 +1030,7 @@ class BitxoRobotClient:
         self._last_camera_emit_mono = now
 
         quality = int(self.settings.get("camera.jpeg_quality"))
-        jpeg_bytes, width, height, brightness = encode_camera_image(
+        jpeg_bytes, width, height, brightness, gray_small = encode_camera_image(
             raw_image, jpeg_quality=quality
         )
 
@@ -963,6 +1052,7 @@ class BitxoRobotClient:
                 brightness=brightness,
                 ir_light_on=self._ir_light_on,
                 timestamp_ms=int(time.time() * 1000),
+                gray_small=gray_small,
             )
             self._latest_camera_frame = packet
 
@@ -987,7 +1077,19 @@ class BitxoRobotClient:
             if self._cliff_samples_buffer is not None:
                 self._cliff_samples_buffer.append(telemetry.cliff_raw)
 
+        was_picked_up = self.guardian.is_picked_up
+        was_emergency = self.guardian.emergency_latched
         directive = self.guardian.process_telemetry(telemetry)
+        recovered_from_alert = (
+            (was_emergency and not self.guardian.emergency_latched)
+            or (was_picked_up and not self.guardian.is_picked_up)
+        )
+        if recovered_from_alert and directive.action == ReflexActionType.NONE:
+            threading.Thread(
+                target=self.restore_visual_state,
+                name="bitxo-restore-visual",
+                daemon=True,
+            ).start()
         if directive.action == ReflexActionType.STOP_AND_RETREAT:
             with self._lock:
                 self._continuous_drive_deadline = 0.0
@@ -1091,6 +1193,20 @@ class BitxoRobotClient:
             with self._lock:
                 self._retreat_in_progress = False
                 self._reflex_idle_event.set()
+
+    def restore_visual_state(self) -> None:
+        """Restaura luz RGB activa y cara normal tras salir de alerta roja o levantamiento."""
+        if not self._connected:
+            return
+        try:
+            self._apply_backpack_hw(self._backpack_spec)
+        except Exception as exc:
+            LOGGER.debug("No se pudo restaurar luz RGB tras recuperación: %s", exc)
+        if self.oled.current_expression in ("cliff_panic", "suspicious"):
+            try:
+                self.show_expression("neutral", transition_steps=1)
+            except Exception as exc:
+                LOGGER.debug("No se pudo restaurar cara OLED tras recuperación: %s", exc)
 
     def _safe_play_reflex_sfx(self, effect_code: str) -> None:
         try:
@@ -1196,11 +1312,13 @@ class BitxoRobotClient:
                 LOGGER.warning(message)
             return DriveOutcome(executed=False, validation=validation, message=message)
 
+        self._last_actuator_move_mono = time.monotonic()
         self.transport.drive_wheels(
             lwheel_speed=validation.lwheel_speed_mmps,
             rwheel_speed=validation.rwheel_speed_mmps,
             duration=duration_s,
         )
+        self._last_actuator_move_mono = time.monotonic()
         return DriveOutcome(executed=True, validation=validation, message=message)
 
     def show_expression(self, name: str, *, transition_steps: int = 1) -> None:

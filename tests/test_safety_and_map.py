@@ -162,9 +162,33 @@ class TestSafetyAndMap(unittest.TestCase):
 
         # Levantar y volver a apoyar reinicia celdas viejas conservando el perfil IR.
         self.guardian.process_telemetry(_telemetry(status_flags=int(RobotStatusFlag.IS_PICKED_UP)))
+        # Mientras sigue en el aire (IS_PICKED_UP parpadea pero IS_CLIFF_DETECTED sigue activo),
+        # NO debe disparar un falso abismo ni desbloquear el estado levantado.
+        mid_air = self.guardian.process_telemetry(
+            _telemetry(
+                x_mm=0.0,
+                cliff_raw=210.0,
+                status_flags=int(RobotStatusFlag.IS_CLIFF_DETECTED),
+            )
+        )
+        self.assertEqual(mid_air.action, ReflexActionType.NONE)
+        self.assertTrue(self.guardian.is_picked_up)
+
         self.guardian.process_telemetry(_telemetry(x_mm=0.0, cliff_raw=860.0, status_flags=0))
+        self.assertFalse(self.guardian.is_picked_up)
+        self.assertFalse(self.guardian.emergency_latched)
         self.assertIsNotNone(self.guardian.active_profile)
         self.assertEqual(self.spatial_map.snapshot()["counts"]["cliff"], 0)
+
+    def test_mid_air_cliff_flicker_after_pickup_never_latches_emergency(self) -> None:
+        self.guardian.calibrate_surface("escritorio", [865.0] * 25)
+        self.guardian.process_telemetry(_telemetry(status_flags=int(RobotStatusFlag.IS_PICKED_UP)))
+        flicker = self.guardian.process_telemetry(
+            _telemetry(cliff_raw=210.0, status_flags=int(RobotStatusFlag.IS_CLIFF_DETECTED))
+        )
+        self.assertEqual(flicker.action, ReflexActionType.NONE)
+        self.assertTrue(self.guardian.is_picked_up)
+        self.assertFalse(self.guardian.emergency_latched)
 
     def test_blind_reverse_blocked_but_validated_reverse_allowed(self) -> None:
         self.guardian.calibrate_surface("escritorio", [350.0] * 25)

@@ -2,6 +2,10 @@
 
 from bitxo.db.database import Database
 from bitxo.db.repositories import (
+    AutonomyStateRecord,
+    AutonomyStateRepository,
+    BehaviorEpisodeRecord,
+    BehaviorEpisodeRepository,
     InteractionLogRepository,
     OledExpressionRecord,
     OledExpressionRepository,
@@ -12,9 +16,14 @@ from bitxo.db.repositories import (
     SpatialMapRepository,
     SurfaceProfileRecord,
     SurfaceProfileRepository,
+    TelemetrySampleRepository,
 )
 
 __all__ = [
+    "AutonomyStateRecord",
+    "AutonomyStateRepository",
+    "BehaviorEpisodeRecord",
+    "BehaviorEpisodeRepository",
     "Database",
     "InteractionLogRepository",
     "OledExpressionRecord",
@@ -26,4 +35,5 @@ __all__ = [
     "SpatialMapRepository",
     "SurfaceProfileRecord",
     "SurfaceProfileRepository",
+    "TelemetrySampleRepository",
 ]

@@ -15,6 +15,7 @@ from bitxo.db.schema import (
     DEFAULT_SETTINGS,
     SCHEMA_VERSION_1_SQL,
     SCHEMA_VERSION_2_SQL,
+    SCHEMA_VERSION_3_SQL,
     serialize_json,
 )
 
@@ -69,6 +70,7 @@ class Database:
         with self.connection() as conn:
             conn.executescript(SCHEMA_VERSION_1_SQL)
             conn.executescript(SCHEMA_VERSION_2_SQL)
+            conn.executescript(SCHEMA_VERSION_3_SQL)
             applied = {
                 int(row["version"])
                 for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
@@ -82,6 +84,11 @@ class Database:
                 conn.execute(
                     "INSERT INTO schema_migrations (version, name) VALUES (?, ?)",
                     (2, "auth_acl_audio_lights_schema"),
+                )
+            if 3 not in applied:
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, name) VALUES (?, ?)",
+                    (3, "autonomy_telemetry_episodes_schema"),
                 )
             self._seed_defaults(conn)
 
@@ -99,6 +106,15 @@ class Database:
             """
             INSERT OR IGNORE INTO robot_state (id, mood, sarcasm_level, energy_level, boredom_level)
             VALUES (1, 'neutral', 0.75, 1.0, 0.0)
+            """
+        )
+
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO autonomy_state (
+                id, enabled, mode, energy, curiosity, boredom, affinity, desk_fatigue_min
+            )
+            VALUES (1, 1, 'companion', 0.85, 0.55, 0.15, 0.60, 0.0)
             """
         )
 

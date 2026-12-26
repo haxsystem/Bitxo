@@ -38,6 +38,11 @@ EDITABLE_SETTINGS_SPEC: dict[str, SettingRule] = {
     "audio.volume": SettingRule(int, min_value=0, max_value=100),
     "audio.mode": SettingRule(str, choices=("silent", "sfx", "tts", "all")),
     "lights.backpack_preset": SettingRule(str, choices=tuple(BACKPACK_LIGHT_PRESETS.keys())),
+    "autonomy.mode": SettingRule(str, choices=("companion", "focus", "play", "manual_only")),
+    "autonomy.manual_override_cooldown_s": SettingRule(float, min_value=5.0, max_value=120.0),
+    "autonomy.desk_fatigue_nudge_min": SettingRule(float, min_value=5.0, max_value=180.0),
+    "autonomy.motion_threshold": SettingRule(float, min_value=2.0, max_value=40.0),
+    "autonomy.allow_safe_movement": SettingRule(bool),
     "locale": SettingRule(str, choices=ALLOWED_LOCALES),
 }
 
@@ -66,6 +71,11 @@ WS_COMMAND_PERMISSIONS: dict[str, str] = {
     "speak_tts": "audio:manage",
     "set_backpack_preset": "lights:manage",
     "set_backpack_rgb": "lights:manage",
+    "set_autonomy_mode": "autonomy:manage",
+    "set_autonomy_enabled": "autonomy:manage",
+    "autonomy_release_manual": "autonomy:manage",
+    "autonomy_feedback": "autonomy:manage",
+    "autonomy_trigger_nudge": "autonomy:manage",
     "update_setting": "settings:manage",
 }
 
@@ -93,6 +103,18 @@ def validate_editable_setting(key: str, raw_value: Any) -> Any:
         if rule.choices is not None and val not in rule.choices:
             raise ValueError(f"Valor '{val}' inválido para '{key}'. Permitidos: {rule.choices}")
         return val
+
+    if rule.value_type is bool:
+        if isinstance(raw_value, bool):
+            return raw_value
+        if isinstance(raw_value, (int, float)):
+            return bool(raw_value)
+        lowered = str(raw_value).strip().lower()
+        if lowered in ("true", "1", "yes", "on"):
+            return True
+        if lowered in ("false", "0", "no", "off"):
+            return False
+        raise ValueError(f"Valor booleano inválido '{raw_value}' para '{key}'.")
 
     if rule.value_type is int:
         val_num = int(raw_value)

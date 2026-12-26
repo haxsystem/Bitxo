@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from bitxo.auth import AuthPrincipal, AuthService
+from bitxo.autonomy import AutonomyEngine
 from bitxo.db.repositories import (
     InteractionLogRepository,
     OledExpressionRepository,
@@ -23,6 +24,8 @@ from bitxo.robot import (
     AudioUnavailableError,
     BitxoRobotClient,
     CameraFramePacket,
+    CozmoWifiMonitor,
+    PyCozmoTransport,
     ReflexActionType,
     ReflexDirective,
     RobotConnectionError,
@@ -96,6 +99,8 @@ class BitxoWebHub:
         logs: InteractionLogRepository,
         translator: Translator,
         auth: AuthService | None = None,
+        autonomy: AutonomyEngine | None = None,
+        wifi_monitor: CozmoWifiMonitor | None = None,
     ) -> None:
         self.robot = robot
         self.settings = settings
@@ -104,6 +109,12 @@ class BitxoWebHub:
         self.logs = logs
         self.translator = translator
         self.auth = auth
+        self.autonomy = autonomy
+        self.wifi_monitor = wifi_monitor or CozmoWifiMonitor()
+        self._explicit_wifi_monitor = wifi_monitor is not None
+        self._last_wifi_dict: dict[str, Any] | None = None
+        self._last_wifi_emit_mono: float = 0.0
+        self._wifi_probe_in_flight: bool = False
 
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subscribers: dict[str, SubscriberChannel] = {}
@@ -120,6 +131,11 @@ class BitxoWebHub:
         self.robot.set_camera_callback(self._on_robot_camera_threadsafe)
         self.robot.set_reflex_callback(self._on_robot_reflex_threadsafe)
         self.robot.set_disconnect_callback(self._on_robot_disconnect_threadsafe)
+        if self.autonomy is not None:
+            self.autonomy.set_callbacks(
+                on_state=self._on_autonomy_state_threadsafe,
+                on_episode=self._on_autonomy_episode_threadsafe,
+            )
 
     def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -300,6 +316,7 @@ class BitxoWebHub:
             "locale": active_locale,
             "auth": principal.to_public_dict() if principal is not None else None,
             "robot_connected": self.robot.connected,
+            "wifi_link": self.wifi_monitor.snapshot().to_dict(),
             "camera_enabled": self.robot.camera_enabled,
             "ir_light_mode": self.robot.ir_light_mode,
             "ir_light_on": self.robot.ir_light_on,
@@ -313,6 +330,11 @@ class BitxoWebHub:
             },
             "audio": self._serialize_audio(active_locale),
             "lights": self._serialize_lights(active_locale),
+            "autonomy": (
+                self.autonomy.build_state_payload(locale=active_locale)
+                if self.autonomy is not None
+                else None
+            ),
             "mood": {
                 "mood": state.mood,
                 "sarcasm_level": state.sarcasm_level,
@@ -367,6 +389,8 @@ class BitxoWebHub:
             self.broadcast_event("map_update", self.robot.guardian.spatial_map.snapshot())
 
     def _on_robot_camera_threadsafe(self, packet: CameraFramePacket) -> None:
+        if self.autonomy is not None:
+            self.autonomy.on_camera_frame(packet)
         self._schedule(self._handle_camera_on_loop, packet)
 
     def _handle_camera_on_loop(self, packet: CameraFramePacket) -> None:
@@ -405,7 +429,53 @@ class BitxoWebHub:
         self.broadcast_event("state_snapshot", self.build_snapshot_payload(locale))
 
     def _on_robot_reflex_threadsafe(self, directive: ReflexDirective) -> None:
+        if self.autonomy is not None and directive.action in (
+            ReflexActionType.STOP_AND_RETREAT,
+            ReflexActionType.STOP_PICKED_UP,
+        ):
+            self.autonomy.notify_safety_reflex(directive.action.value)
         self._schedule(self._handle_reflex_on_loop, directive)
+
+    def _on_autonomy_state_threadsafe(self, payload: dict[str, Any]) -> None:
+        self._schedule(self._handle_autonomy_state_on_loop, payload)
+
+    def _handle_autonomy_state_on_loop(self, payload: dict[str, Any]) -> None:
+        self.broadcast_event("autonomy_update", payload)
+        self._maybe_broadcast_wifi_status()
+
+    def _maybe_broadcast_wifi_status(self, *, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and (now - self._last_wifi_emit_mono) < 4.0:
+            return
+        if self._wifi_probe_in_flight:
+            return
+        self._last_wifi_emit_mono = now
+        if self._loop is not None and self._loop.is_running():
+            self._wifi_probe_in_flight = True
+            self._loop.create_task(self._probe_and_broadcast_wifi_async(force=force))
+            return
+        current = self.wifi_monitor.snapshot(force=force).to_dict()
+        if force or current != self._last_wifi_dict:
+            self._last_wifi_dict = current
+            self.broadcast_event("wifi_update", current)
+
+    async def _probe_and_broadcast_wifi_async(self, *, force: bool = False) -> None:
+        try:
+            current = (await asyncio.to_thread(self.wifi_monitor.snapshot, force=force)).to_dict()
+            if force or current != self._last_wifi_dict:
+                self._last_wifi_dict = current
+                self.broadcast_event("wifi_update", current)
+        finally:
+            self._wifi_probe_in_flight = False
+
+    def _on_autonomy_episode_threadsafe(self, payload: dict[str, Any]) -> None:
+        self._schedule(self._handle_autonomy_episode_on_loop, payload)
+
+    def _handle_autonomy_episode_on_loop(self, payload: dict[str, Any]) -> None:
+        locale = self.settings.get_str("locale")
+        self.broadcast_event("episode_recorded", payload)
+        self.broadcast_event("oled_update", {"current": self.robot.oled.current_expression})
+        self.broadcast_event("lights_update", self._serialize_lights(locale))
 
     def _handle_reflex_on_loop(self, directive: ReflexDirective) -> None:
         if directive.action not in (
@@ -493,7 +563,151 @@ class BitxoWebHub:
                 subscriber.locale = new_locale
             return self.build_snapshot_envelope(new_locale, principal=active_principal)
 
+        # Preempción manual L1 (<50 ms): lease completo en control físico y corto (4 s) en SFX/luces.
+        if self.autonomy is not None:
+            if cmd_type in (
+                "drive_step",
+                "drive_start",
+                "drive_stop",
+                "set_head",
+                "set_lift",
+                "set_expression",
+                "blink",
+                "calibrate_surface",
+            ):
+                self.autonomy.notify_manual_interaction(cmd_type)
+            elif cmd_type in (
+                "play_sfx",
+                "speak_tts",
+                "set_backpack_preset",
+                "set_backpack_rgb",
+            ):
+                self.autonomy.notify_manual_interaction(cmd_type, lease_s=4.0)
+
+        if cmd_type == "set_autonomy_mode":
+            if self.autonomy is None:
+                return self._error_envelope(
+                    "AUTONOMY_UNAVAILABLE",
+                    self.translator.t("autonomy.error.unavailable", locale=locale),
+                )
+            try:
+                snap = await asyncio.to_thread(
+                    self.autonomy.set_mode, str(payload.get("mode", "companion"))
+                )
+            except ValueError as exc:
+                return self._error_envelope("INVALID_AUTONOMY_MODE", str(exc))
+            self._record_and_broadcast_log(
+                "autonomy_mode",
+                self.translator.t(
+                    "autonomy.log.mode_changed",
+                    locale=locale,
+                    mode=snap["arbitrator"]["mode"],
+                ),
+                {"mode": snap["arbitrator"]["mode"]},
+            )
+            self.broadcast_event("oled_update", {"current": self.robot.oled.current_expression})
+            self.broadcast_event("lights_update", self._serialize_lights(locale))
+            return self.broadcast_event("autonomy_update", self.autonomy.build_state_payload(locale))
+
+        if cmd_type == "set_autonomy_enabled":
+            if self.autonomy is None:
+                return self._error_envelope(
+                    "AUTONOMY_UNAVAILABLE",
+                    self.translator.t("autonomy.error.unavailable", locale=locale),
+                )
+            enabled = bool(payload.get("enabled", True))
+            await asyncio.to_thread(self.autonomy.set_enabled, enabled)
+            self._record_and_broadcast_log(
+                "autonomy_toggle",
+                self.translator.t(
+                    "autonomy.log.enabled" if enabled else "autonomy.log.paused",
+                    locale=locale,
+                ),
+                {"enabled": enabled},
+            )
+            return self.broadcast_event("autonomy_update", self.autonomy.build_state_payload(locale))
+
+        if cmd_type == "autonomy_release_manual":
+            if self.autonomy is None:
+                return self._error_envelope(
+                    "AUTONOMY_UNAVAILABLE",
+                    self.translator.t("autonomy.error.unavailable", locale=locale),
+                )
+            await asyncio.to_thread(self.autonomy.release_manual_override)
+            return self.broadcast_event("autonomy_update", self.autonomy.build_state_payload(locale))
+
+        if cmd_type == "autonomy_feedback":
+            if self.autonomy is None:
+                return self._error_envelope(
+                    "AUTONOMY_UNAVAILABLE",
+                    self.translator.t("autonomy.error.unavailable", locale=locale),
+                )
+            try:
+                ep_id = int(payload.get("episode_id", 0))
+                fb = str(payload.get("feedback", "")).strip()
+                updated = await asyncio.to_thread(self.autonomy.record_feedback, ep_id, fb)
+            except (TypeError, ValueError, KeyError) as exc:
+                return self._error_envelope("INVALID_FEEDBACK", str(exc))
+            self._record_and_broadcast_log(
+                "autonomy_feedback",
+                self.translator.t(
+                    "autonomy.log.feedback_recorded",
+                    locale=locale,
+                    feedback=fb,
+                    episode_id=updated.id,
+                ),
+                {"episode_id": updated.id, "feedback": fb, "reward_score": updated.reward_score},
+            )
+            if fb == "focus_now":
+                self.broadcast_event("oled_update", {"current": self.robot.oled.current_expression})
+                self.broadcast_event("lights_update", self._serialize_lights(locale))
+            return self.broadcast_event("autonomy_update", self.autonomy.build_state_payload(locale))
+
+        if cmd_type == "autonomy_trigger_nudge":
+            if self.autonomy is None:
+                return self._error_envelope(
+                    "AUTONOMY_UNAVAILABLE",
+                    self.translator.t("autonomy.error.unavailable", locale=locale),
+                )
+            if not self.robot.connected:
+                return self._error_envelope(
+                    "ROBOT_NOT_CONNECTED",
+                    self.translator.t("web.robot.not_connected_error", locale=locale),
+                )
+            ep = await asyncio.to_thread(self.autonomy.trigger_manual_nudge)
+            if ep is None:
+                return self._error_envelope(
+                    "AUTONOMY_BLOCKED",
+                    self.translator.t("autonomy.error.blocked", locale=locale),
+                )
+            return self.broadcast_event("autonomy_update", self.autonomy.build_state_payload(locale))
+
         if cmd_type == "robot_connect":
+            check_wifi = self._explicit_wifi_monitor or isinstance(
+                self.robot.transport, PyCozmoTransport
+            )
+            if check_wifi:
+                wifi = await asyncio.to_thread(self.wifi_monitor.snapshot, force=True)
+                self._last_wifi_dict = wifi.to_dict()
+                self.broadcast_event("wifi_update", self._last_wifi_dict)
+                if wifi.status == "disconnected":
+                    return self._error_envelope(
+                        "WIFI_DISCONNECTED",
+                        self.translator.t(
+                            "robot.connect.wifi_disconnected",
+                            locale=locale,
+                            interface=wifi.interface,
+                        ),
+                    )
+                if wifi.status == "associating":
+                    return self._error_envelope(
+                        "WIFI_ASSOCIATING",
+                        self.translator.t(
+                            "robot.connect.wifi_associating",
+                            locale=locale,
+                            interface=wifi.interface,
+                        ),
+                    )
             try:
                 if not self.robot.connected:
                     await asyncio.to_thread(
@@ -528,6 +742,8 @@ class BitxoWebHub:
 
         if cmd_type == "clear_emergency":
             self.robot.guardian.clear_emergency()
+            if self.robot.connected:
+                await asyncio.to_thread(self.robot.restore_visual_state)
             msg = self.translator.t("web.map.emergency_cleared", locale=locale)
             self._record_and_broadcast_log("safety_recovery", msg)
             return self.broadcast_event(
@@ -605,6 +821,11 @@ class BitxoWebHub:
                 await asyncio.to_thread(self.robot.set_audio_mode, str(validated))
             elif key == "lights.backpack_preset":
                 await asyncio.to_thread(self.robot.set_backpack_preset, str(validated))
+            elif key.startswith("autonomy.") and self.autonomy is not None:
+                if key == "autonomy.mode":
+                    await asyncio.to_thread(self.autonomy.set_mode, str(validated))
+                else:
+                    self.autonomy.refresh_settings()
             elif key == "locale":
                 self.translator.locale = str(validated)
             msg = self.translator.t("web.setting.updated", locale=locale, key=key, value=validated)

@@ -28,6 +28,7 @@ from bitxo.robot import (
     RobotTelemetry,
     SafetyVerdict,
     SpatialGuardMap,
+    parse_cozmo_wifi_outputs,
 )
 
 
@@ -315,6 +316,131 @@ class TestBitxoRobotClient(unittest.TestCase):
         cli.conn.state = 0
         cli.conn._send_ping()
         self.assertEqual(len(sent_pings), 0)
+
+    def test_bounded_resend_caps_at_4_packets_and_uses_250ms_ack_timeout(self) -> None:
+        import threading
+        import time as _time
+
+        class _FakeWindow:
+            def __init__(self):
+                self.expected_seq = 1
+                self.next_seq = 13
+                self.max_seq = 65536
+
+            def acknowledge(self, seq):
+                pass
+
+            def get(self):
+                return [(i, f"pkt-{i}") for i in range(1, 13)]
+
+        class _FakeSendThread:
+            ACK_TIMEOUT = 0.10
+
+            def __init__(self):
+                self.window = _FakeWindow()
+                self.lock = threading.Lock()
+                self.last_ack = 0
+                self.last_ack_time = _time.perf_counter() - 0.30
+
+            def _send_frame(self, pkts, first_seq, seq, last_ack):
+                pass
+
+        class _FakeCli:
+            class conn:
+                send_thread = _FakeSendThread()
+
+        cli = _FakeCli()
+        PyCozmoTransport._apply_pycozmo_protocol_fixes(cli)
+
+        self.assertAlmostEqual(cli.conn.send_thread.ACK_TIMEOUT, 0.25, places=3)
+        resent = cli.conn.send_thread._resend_messages()
+        # Máximo 4 paquetes por ciclo de retransmisión para no saturar al ESP8266.
+        self.assertEqual(len(resent), 4)
+        self.assertEqual([seq for seq, _ in resent], [1, 2, 3, 4])
+
+    def test_play_audio_frames_omits_display_image_and_aborts_on_congested_window(self) -> None:
+        import threading
+
+        sent_pkts: list[str] = []
+
+        class _FakeProtocolEncoder:
+            @staticmethod
+            def OutputAudio(samples):
+                return ("OutputAudio", len(samples))
+
+            @staticmethod
+            def OutputSilence():
+                return ("OutputSilence", 0)
+
+            @staticmethod
+            def DisplayImage(image):
+                return ("DisplayImage", len(image))
+
+        class _FakePyCozmo:
+            protocol_encoder = _FakeProtocolEncoder
+
+        class _FakeWindow:
+            def __init__(self, in_flight: int):
+                self.expected_seq = 10
+                self.next_seq = 10 + in_flight
+                self.max_seq = 65536
+
+        class _FakeSendThread:
+            def __init__(self, in_flight: int):
+                self.window = _FakeWindow(in_flight)
+                self.lock = threading.Lock()
+
+        class _FakeConn:
+            def __init__(self, in_flight: int):
+                self.send_thread = _FakeSendThread(in_flight)
+
+            def send(self, pkt):
+                sent_pkts.append(pkt[0])
+
+        class _FakeCli:
+            def __init__(self, in_flight: int):
+                self.conn = _FakeConn(in_flight)
+
+        transport = PyCozmoTransport()
+        transport._pycozmo = _FakePyCozmo
+        transport._last_rle_buf = b"\x01\x02\x03"
+
+        # Ventana sana (in_flight=2): envía solo OutputAudio + OutputSilence final, CERO DisplayImage.
+        transport._cli = _FakeCli(in_flight=2)
+        transport.play_audio_frames([b"\x01" * 744, b"\x01" * 744])
+        self.assertEqual(sent_pkts, ["OutputAudio", "OutputAudio", "OutputSilence"])
+
+        # Ventana congestionada (in_flight=10 >= 6): aborta limpiamente sin inundar SendWindow.
+        sent_pkts.clear()
+        transport._cli = _FakeCli(in_flight=10)
+        transport.play_audio_frames([b"\x01" * 744])
+        self.assertEqual(sent_pkts, [])
+
+    def test_parse_cozmo_wifi_outputs_detects_ready_associating_and_disconnected(self) -> None:
+        ready = parse_cozmo_wifi_outputs(
+            interface="wlan0",
+            dev_status_out="eth0:connected:netplan-eth0\nwlan0:connected:bitxo-cozmo\n",
+            ip_addr_out="inet 172.31.1.10/24 brd 172.31.1.255 scope global wlan0\n",
+            wifi_list_out="*:Cozmo_44D354:78\n :CASA BAYRO:90\n",
+        )
+        self.assertEqual(ready.status, "ready")
+        self.assertEqual(ready.ipv4, "172.31.1.10")
+        self.assertEqual(ready.signal_pct, 78)
+        self.assertEqual(ready.ssid, "Cozmo_44D354")
+
+        assoc = parse_cozmo_wifi_outputs(
+            interface="wlan0",
+            dev_status_out="wlan0:connecting (configuring):bitxo-cozmo\n",
+            ip_addr_out="",
+        )
+        self.assertEqual(assoc.status, "associating")
+
+        disc = parse_cozmo_wifi_outputs(
+            interface="wlan0",
+            dev_status_out="wlan0:disconnected:--\n",
+            ip_addr_out="",
+        )
+        self.assertEqual(disc.status, "disconnected")
 
 
 if __name__ == "__main__":

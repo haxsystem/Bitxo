@@ -335,6 +335,18 @@ body {
   background: rgba(239, 68, 68, 0.16);
 }
 
+.pill-info {
+  border-color: rgba(59, 130, 246, 0.55);
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.16);
+}
+
+.pill-purple {
+  border-color: rgba(168, 85, 247, 0.55);
+  color: #d8b4fe;
+  background: rgba(168, 85, 247, 0.16);
+}
+
 .btn {
   height: 34px;
   padding: 0 12px;
@@ -396,9 +408,86 @@ body {
 
 .ir-btn.active,
 .audio-mode-btn.active,
+.autonomy-mode-btn.active,
 .light-btn.active {
   background: var(--primary);
   border-color: var(--primary);
+}
+
+.autonomy-subcard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.015);
+  border: 1px solid var(--border);
+}
+
+.autonomy-modes {
+  flex-wrap: wrap;
+}
+
+.homeo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.homeo-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.progress-fill.fill-info {
+  background: #38bdf8;
+}
+
+.progress-fill.fill-warn {
+  background: var(--warning);
+}
+
+.progress-fill.fill-purple {
+  background: #a855f7;
+}
+
+.perception-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.episode-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+}
+
+.episode-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.episode-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.feedback-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .hint-text {

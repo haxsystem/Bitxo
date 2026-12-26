@@ -203,9 +203,18 @@ class CliffSafetyGuardian:
                 )
             return ReflexDirective(action=ReflexActionType.NONE)
         if self._is_picked_up:
-            # Al volver a apoyarse tras ser movido con la mano, la odometría previa queda
-            # desalineada respecto a la mesa: limpiamos celdas viejas conservando el perfil IR.
+            # Mientras siga viendo vacío en el sensor de abismo, sigue en el aire:
+            # nunca disparar STOP_AND_RETREAT ni luz roja al levantarlo/bajarlo.
+            still_in_air = telemetry.is_cliff_detected_flag or (
+                self._active_profile is not None
+                and self._active_profile.min_contrast_ok
+                and telemetry.cliff_raw <= self._active_profile.cliff_threshold
+            )
+            if still_in_air and not telemetry.is_on_charger:
+                return ReflexDirective(action=ReflexActionType.NONE)
+            # Ya apoyado sobre superficie sólida o base: limpiamos odometría vieja conservando el perfil IR.
             self._is_picked_up = False
+            self._consecutive_cliff_hits = 0
             self.reset_session_map()
 
         if self._active_profile is None or not self._active_profile.min_contrast_ok:

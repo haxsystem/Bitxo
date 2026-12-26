@@ -194,6 +194,71 @@ CREATE INDEX IF NOT EXISTS idx_auth_audit_created
     ON auth_audit_logs (created_at DESC);
 """
 
+SCHEMA_VERSION_3_SQL = """
+CREATE TABLE IF NOT EXISTS autonomy_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    mode TEXT NOT NULL DEFAULT 'companion'
+        CHECK (mode IN ('companion', 'focus', 'play', 'manual_only')),
+    energy REAL NOT NULL DEFAULT 0.85,
+    curiosity REAL NOT NULL DEFAULT 0.55,
+    boredom REAL NOT NULL DEFAULT 0.15,
+    affinity REAL NOT NULL DEFAULT 0.60,
+    desk_fatigue_min REAL NOT NULL DEFAULT 0.0,
+    total_episodes INTEGER NOT NULL DEFAULT 0,
+    helped_count INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS telemetry_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sampled_at TEXT NOT NULL DEFAULT (datetime('now')),
+    battery_volts REAL NOT NULL,
+    cliff_ir REAL NOT NULL,
+    head_angle_deg REAL NOT NULL,
+    lift_height_mm REAL NOT NULL,
+    is_on_charger INTEGER NOT NULL CHECK (is_on_charger IN (0, 1)),
+    is_picked_up INTEGER NOT NULL CHECK (is_picked_up IN (0, 1)),
+    motion_score REAL NOT NULL DEFAULT 0.0,
+    presence_detected INTEGER NOT NULL DEFAULT 0 CHECK (presence_detected IN (0, 1)),
+    brightness REAL NOT NULL DEFAULT 0.0,
+    active_mode TEXT NOT NULL DEFAULT 'companion',
+    control_level TEXT NOT NULL DEFAULT 'L3',
+    energy REAL NOT NULL DEFAULT 0.85,
+    curiosity REAL NOT NULL DEFAULT 0.55,
+    boredom REAL NOT NULL DEFAULT 0.15,
+    affinity REAL NOT NULL DEFAULT 0.60,
+    desk_fatigue_min REAL NOT NULL DEFAULT 0.0
+);
+
+CREATE TABLE IF NOT EXISTS behavior_episodes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    episode_type TEXT NOT NULL,
+    behavior_code TEXT NOT NULL,
+    layer TEXT NOT NULL CHECK (layer IN ('deterministic', 'non_deterministic')),
+    mode TEXT NOT NULL,
+    trigger_reason TEXT NOT NULL,
+    summary_key TEXT NOT NULL,
+    summary_params_json TEXT NOT NULL DEFAULT '{}',
+    context_json TEXT NOT NULL DEFAULT '{}',
+    outcome TEXT NOT NULL DEFAULT 'completed'
+        CHECK (outcome IN ('in_progress', 'completed', 'interrupted_manual', 'interrupted_safety', 'skipped_blocked')),
+    user_feedback TEXT
+        CHECK (user_feedback IS NULL OR user_feedback IN ('helped', 'not_now', 'focus_now')),
+    reward_score REAL,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    ended_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_telemetry_samples_sampled_at
+    ON telemetry_samples (sampled_at DESC);
+CREATE INDEX IF NOT EXISTS idx_behavior_episodes_started_at
+    ON behavior_episodes (started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_behavior_episodes_code
+    ON behavior_episodes (behavior_code, started_at DESC);
+"""
+
 # Catálogo dinámico de permisos ACL administrables desde SQLite.
 DEFAULT_PERMISSIONS: list[tuple[str, str]] = [
     ("panel:view", "acl.perm.panel_view"),
@@ -283,6 +348,19 @@ DEFAULT_SETTINGS: dict[str, tuple[Any, str]] = {
     "web.turn_speed_mmps": (42.0, "Velocidad diferencial de giro controlado desde panel (mm/s)."),
     "web.turn_duration_s": (0.55, "Duración de cada paso simple de giro controlado (s)."),
     "web.hold_drive_lease_s": (1.5, "Tiempo máximo sin renovación antes de frenado automático en control continuo (s)."),
+    "autonomy.enabled": (True, "Activa o pausa el motor autónomo del compañero en segundo plano."),
+    "autonomy.mode": ("companion", "Modo operativo de autonomía: companion, focus, play o manual_only."),
+    "autonomy.manual_override_cooldown_s": (20.0, "Segundos de reserva manual (L1) tras cualquier acción del usuario."),
+    "autonomy.tick_interval_s": (1.0, "Frecuencia base de evaluación del motor autónomo (segundos)."),
+    "autonomy.micro_life_min_interval_s": (12.0, "Intervalo mínimo en segundos entre micro-gestos orgánicos."),
+    "autonomy.initiative_cooldown_s": (75.0, "Cooldown mínimo en segundos entre iniciativas proactivas."),
+    "autonomy.desk_fatigue_nudge_min": (45.0, "Minutos continuos en escritorio antes de sugerir micro-pausa anti-ansiedad."),
+    "autonomy.motion_threshold": (4.5, "Umbral de movimiento neto sobre ruido ISO (0-255) para presencia humana."),
+    "autonomy.presence_hold_s": (90.0, "Segundos que se sostiene presencia tras detectar actividad reciente."),
+    "autonomy.absence_greet_s": (180.0, "Segundos de ausencia requeridos para saludar al regresar al escritorio."),
+    "autonomy.telemetry_sample_interval_s": (10.0, "Intervalo en segundos para persistir muestras en telemetry_samples."),
+    "autonomy.telemetry_max_rows": (20000, "Tope máximo de filas en telemetry_samples (protección microSD)."),
+    "autonomy.allow_safe_movement": (False, "Permite micro-giros seguros en autonomía cuando la mesa está calibrada y fuera de base."),
 }
 
 # Catálogo inicial de expresiones OLED (128x64 lógico -> submuestreado a 128x32 real).

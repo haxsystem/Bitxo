@@ -28,6 +28,7 @@ from bitxo.robot.lights import (
     get_backpack_preset,
     parse_hex_color,
 )
+from bitxo.robot.network import CozmoWifiMonitor, CozmoWifiStatus, parse_cozmo_wifi_outputs
 from bitxo.robot.oled import OledExpressionEngine, downsample_for_cozmo, frame_to_pil_image, render_ascii
 from bitxo.robot.safety import (
     CalibrationOutcome,
@@ -62,6 +63,8 @@ __all__ = [
     "CameraFramePacket",
     "CliffSafetyGuardian",
     "CozmoAudioEngine",
+    "CozmoWifiMonitor",
+    "CozmoWifiStatus",
     "DriveOutcome",
     "DriveValidation",
     "GridCoord",
@@ -87,6 +90,7 @@ __all__ = [
     "frame_to_pil_image",
     "get_backpack_preset",
     "load_wav_to_cozmo_frames",
+    "parse_cozmo_wifi_outputs",
     "parse_hex_color",
     "pcm16_to_cozmo_frames",
     "render_ascii",

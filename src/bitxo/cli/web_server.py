@@ -7,8 +7,11 @@ import logging
 import sys
 
 from bitxo.auth import AuthService
+from bitxo.autonomy import AutonomyEngine
 from bitxo.config import load_runtime_config
 from bitxo.db import (
+    AutonomyStateRepository,
+    BehaviorEpisodeRepository,
     Database,
     InteractionLogRepository,
     OledExpressionRepository,
@@ -16,6 +19,7 @@ from bitxo.db import (
     SettingsRepository,
     SpatialMapRepository,
     SurfaceProfileRepository,
+    TelemetrySampleRepository,
 )
 from bitxo.i18n import Translator
 from bitxo.robot import (
@@ -76,6 +80,9 @@ def main(argv: list[str] | None = None) -> int:
     spatial_repo = SpatialMapRepository(db)
     state_repo = RobotStateRepository(db)
     logs_repo = InteractionLogRepository(db)
+    autonomy_state_repo = AutonomyStateRepository(db)
+    telemetry_repo = TelemetrySampleRepository(db)
+    episodes_repo = BehaviorEpisodeRepository(db)
 
     oled = OledExpressionEngine(oled_repo)
     spatial_map = SpatialGuardMap(
@@ -99,6 +106,16 @@ def main(argv: list[str] | None = None) -> int:
         translator=translator,
     )
     auth_service = AuthService(db, settings, env_access_token=runtime.access_token)
+    autonomy_engine = AutonomyEngine(
+        robot=robot,
+        settings=settings,
+        autonomy_state_repo=autonomy_state_repo,
+        telemetry_repo=telemetry_repo,
+        episodes_repo=episodes_repo,
+        robot_state_repo=state_repo,
+        logs=logs_repo,
+        translator=translator,
+    )
     hub = BitxoWebHub(
         robot=robot,
         settings=settings,
@@ -107,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         logs=logs_repo,
         translator=translator,
         auth=auth_service,
+        autonomy=autonomy_engine,
     )
 
     try:

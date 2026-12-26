@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Bitxo</title>
-    <link rel="stylesheet" href="/static/styles.css?v=20261222b" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261226c" />
   </head>
   <body>
     <!-- Pantalla de autenticación / Setup inicial (denegación por defecto) -->
@@ -64,7 +64,9 @@
         <div class="topbar-actions">
           <span class="pill pill-muted" id="userBadge">-</span>
           <span class="pill pill-muted" id="wsBadge" data-i18n="web.ws.connecting"></span>
+          <span class="pill pill-muted hidden" id="wifiBadge">-</span>
           <span class="pill pill-muted" id="robotBadge" data-i18n="web.robot.disconnected"></span>
+          <span class="pill pill-info" id="arbLevelBadge">L1</span>
           <button type="button" class="btn btn-primary" id="btnToggleRobot" data-perm="robot:control" data-i18n="web.robot.btn_connect"></button>
           <button type="button" class="btn btn-secondary btn-sm hidden" id="btnOpenUsers" data-perm="users:manage" data-i18n="web.auth.btn_users"></button>
           <select id="localeSelect" class="select-control" aria-label="Idioma">
@@ -142,7 +144,135 @@
             </div>
           </section>
 
-          <!-- Fila 2: Telemetría (4) + Control Seguro (4) + OLED (4) = 12 -->
+          <!-- Fila 2: Compañero Autónomo y Árbitro de Control (12 = 4 + 4 + 4) -->
+          <section class="card col-12" id="autonomyCard">
+            <div class="card-header">
+              <h2 class="card-title" data-i18n="web.autonomy.title"></h2>
+              <div class="inline-metrics">
+                <span class="pill pill-info" id="autonomyCardBadge">-</span>
+                <span class="chip"><span data-i18n="web.autonomy.mood_label"></span>: <strong id="autonomyMoodValue">-</strong></span>
+              </div>
+            </div>
+            <div class="card-body">
+              <div class="grid-12">
+                <!-- Columna 1 (4): Árbitro, Modos y Reglas -->
+                <div class="col-4 autonomy-subcard">
+                  <span class="compact-label" data-i18n="web.autonomy.section_control"></span>
+                  <div class="segmented autonomy-modes" role="group">
+                    <button type="button" class="btn btn-sm autonomy-mode-btn ws-action" data-perm="autonomy:manage" data-autonomy-mode="companion" data-i18n="web.autonomy.mode_companion"></button>
+                    <button type="button" class="btn btn-sm autonomy-mode-btn ws-action" data-perm="autonomy:manage" data-autonomy-mode="focus" data-i18n="web.autonomy.mode_focus"></button>
+                    <button type="button" class="btn btn-sm autonomy-mode-btn ws-action" data-perm="autonomy:manage" data-autonomy-mode="play" data-i18n="web.autonomy.mode_play"></button>
+                    <button type="button" class="btn btn-sm autonomy-mode-btn ws-action" data-perm="autonomy:manage" data-autonomy-mode="manual_only" data-i18n="web.autonomy.mode_manual_only"></button>
+                  </div>
+
+                  <div class="toolbar-row">
+                    <button type="button" class="btn btn-secondary btn-sm ws-action" data-perm="autonomy:manage" id="btnToggleAutonomy" data-i18n="web.autonomy.btn_pause"></button>
+                    <button type="button" class="btn btn-secondary btn-sm ws-action" data-perm="autonomy:manage" id="btnReleaseManual" data-i18n="web.autonomy.btn_release_manual"></button>
+                    <button type="button" class="btn btn-primary btn-sm robot-action" data-perm="autonomy:manage" id="btnTestNudge" data-i18n="web.autonomy.btn_test_nudge"></button>
+                  </div>
+
+                  <p class="hint-text" id="autonomyLeaseHint">-</p>
+
+                  <div class="form-row-12">
+                    <div class="col-4">
+                      <label class="compact-label" for="manualCooldownInput" data-i18n="web.autonomy.manual_cooldown_label"></label>
+                      <input id="manualCooldownInput" class="text-input" data-perm="settings:manage" type="number" min="3" max="120" step="1" value="20" />
+                    </div>
+                    <div class="col-4">
+                      <label class="compact-label" for="fatigueNudgeInput" data-i18n="web.autonomy.fatigue_nudge_label"></label>
+                      <input id="fatigueNudgeInput" class="text-input" data-perm="settings:manage" type="number" min="5" max="180" step="5" value="45" />
+                    </div>
+                    <div class="col-4 align-end">
+                      <button type="button" class="btn btn-primary btn-sm ws-action full-w" data-perm="settings:manage" id="btnSaveAutonomyRules" data-i18n="web.autonomy.btn_save_autonomy"></button>
+                    </div>
+                  </div>
+
+                  <label class="checkbox-inline">
+                    <input id="allowSafeMoveInput" type="checkbox" class="ws-action" data-perm="settings:manage" />
+                    <span data-i18n="web.autonomy.allow_safe_movement"></span>
+                  </label>
+                </div>
+
+                <!-- Columna 2 (4): Estado Homeostático y Métricas -->
+                <div class="col-4 autonomy-subcard">
+                  <span class="compact-label" data-i18n="web.autonomy.section_homeostasis"></span>
+                  <div class="homeo-list">
+                    <div class="homeo-row">
+                      <div class="slider-label">
+                        <span data-i18n="web.autonomy.energy"></span>
+                        <strong id="homeoEnergyVal">-</strong>
+                      </div>
+                      <div class="progress-track"><div class="progress-fill" id="homeoEnergyBar"></div></div>
+                    </div>
+                    <div class="homeo-row">
+                      <div class="slider-label">
+                        <span data-i18n="web.autonomy.curiosity"></span>
+                        <strong id="homeoCuriosityVal">-</strong>
+                      </div>
+                      <div class="progress-track"><div class="progress-fill fill-info" id="homeoCuriosityBar"></div></div>
+                    </div>
+                    <div class="homeo-row">
+                      <div class="slider-label">
+                        <span data-i18n="web.autonomy.boredom"></span>
+                        <strong id="homeoBoredomVal">-</strong>
+                      </div>
+                      <div class="progress-track"><div class="progress-fill fill-warn" id="homeoBoredomBar"></div></div>
+                    </div>
+                    <div class="homeo-row">
+                      <div class="slider-label">
+                        <span data-i18n="web.autonomy.affinity"></span>
+                        <strong id="homeoAffinityVal">-</strong>
+                      </div>
+                      <div class="progress-track"><div class="progress-fill fill-purple" id="homeoAffinityBar"></div></div>
+                    </div>
+                  </div>
+                  <div class="inline-metrics">
+                    <span class="chip"><span data-i18n="web.autonomy.metrics_episodes"></span>: <strong id="metricEpisodes">0</strong></span>
+                    <span class="chip"><span data-i18n="web.autonomy.metrics_helped"></span>: <strong id="metricHelped">0</strong></span>
+                    <span class="chip"><span data-i18n="web.autonomy.metrics_samples"></span>: <strong id="metricSamples">0</strong></span>
+                  </div>
+                </div>
+
+                <!-- Columna 3 (4): Percepción de Escritorio y Último Episodio -->
+                <div class="col-4 autonomy-subcard">
+                  <span class="compact-label" data-i18n="web.autonomy.section_perception"></span>
+                  <div class="perception-grid">
+                    <div class="metric-box">
+                      <span class="metric-label" data-i18n="web.autonomy.desk_session"></span>
+                      <strong class="metric-value" id="percDeskSession">-</strong>
+                    </div>
+                    <div class="metric-box">
+                      <span class="metric-label" data-i18n="web.autonomy.motion_label"></span>
+                      <strong class="metric-value" id="percMotion">-</strong>
+                    </div>
+                    <div class="metric-box">
+                      <span class="metric-label" data-i18n="web.autonomy.lighting_label"></span>
+                      <strong class="metric-value" id="percLighting">-</strong>
+                    </div>
+                    <div class="metric-box">
+                      <span class="pill pill-muted" id="percPresenceBadge">-</span>
+                    </div>
+                  </div>
+
+                  <div class="episode-card">
+                    <div class="episode-card-head">
+                      <span class="compact-label" data-i18n="web.autonomy.latest_episode_title"></span>
+                      <span class="pill pill-muted" id="latestEpisodeOutcome">-</span>
+                    </div>
+                    <p class="episode-summary" id="latestEpisodeSummary" data-i18n="web.autonomy.no_episodes"></p>
+                    <div class="feedback-row hidden" id="episodeFeedbackRow">
+                      <button type="button" class="btn btn-sm btn-primary ws-action" data-perm="autonomy:manage" data-ep-fb="helped" data-i18n="web.autonomy.fb_helped"></button>
+                      <button type="button" class="btn btn-sm btn-secondary ws-action" data-perm="autonomy:manage" data-ep-fb="not_now" data-i18n="web.autonomy.fb_not_now"></button>
+                      <button type="button" class="btn btn-sm btn-warning ws-action" data-perm="autonomy:manage" data-ep-fb="focus_now" data-i18n="web.autonomy.fb_focus_now"></button>
+                    </div>
+                    <p class="hint-text hidden" id="episodeFeedbackSaved"></p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Fila 3: Telemetría (4) + Control Seguro (4) + OLED (4) = 12 -->
           <section class="card col-4">
             <div class="card-header">
               <h2 class="card-title" data-i18n="web.telemetry.title"></h2>
@@ -361,6 +491,6 @@
       </div>
     </div>
 
-    <script src="/static/app.js?v=20261222b"></script>
+    <script src="/static/app.js?v=20261226c"></script>
   </body>
 </html>

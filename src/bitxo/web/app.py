@@ -71,9 +71,13 @@ def create_app(
                 LOGGER.info(translator.t("robot.connect.success"))
             except RobotConnectionError as exc:
                 LOGGER.warning(translator.t("robot.connect.failed", reason=str(exc)))
+        if hub.autonomy is not None:
+            hub.autonomy.start()
         try:
             yield
         finally:
+            if hub.autonomy is not None:
+                await asyncio.to_thread(hub.autonomy.stop)
             await asyncio.to_thread(hub.robot.disconnect)
 
     app = FastAPI(title="Bitxo Web Console", version="0.3.0", lifespan=lifespan)
@@ -300,6 +304,30 @@ def create_app(
     async def list_audit(request: Request, limit: int = 30) -> JSONResponse:
         principal = _require_http_permission(request, "audit:view")
         return JSONResponse({"events": auth.list_audit_logs(actor=principal, limit=limit)})
+
+    @app.get("/api/autonomy/state")
+    async def autonomy_state_endpoint(request: Request) -> JSONResponse:
+        _require_http_permission(request, "panel:view")
+        if hub.autonomy is None:
+            return JSONResponse({"autonomy": None})
+        return JSONResponse({"autonomy": hub.autonomy.build_state_payload()})
+
+    @app.get("/api/autonomy/episodes")
+    async def autonomy_episodes_endpoint(request: Request, limit: int = 25) -> JSONResponse:
+        _require_http_permission(request, "panel:view")
+        if hub.autonomy is None:
+            return JSONResponse({"episodes": []})
+        records = hub.autonomy.episodes_repo.recent(limit=limit)
+        return JSONResponse(
+            {"episodes": [hub.autonomy.serialize_episode(r) for r in records]}
+        )
+
+    @app.get("/api/autonomy/telemetry")
+    async def autonomy_telemetry_endpoint(request: Request, limit: int = 60) -> JSONResponse:
+        _require_http_permission(request, "panel:view")
+        if hub.autonomy is None:
+            return JSONResponse({"samples": []})
+        return JSONResponse({"samples": hub.autonomy.telemetry_repo.recent(limit=limit)})
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:

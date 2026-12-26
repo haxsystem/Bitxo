@@ -14,6 +14,7 @@
     reconnectTimer: null,
     heartbeatTimer: null,
     robotConnected: false,
+    wifiLink: null,
     cameraEnabled: false,
     safetyState: "uncalibrated",
     irLightMode: "auto",
@@ -25,6 +26,7 @@
     oledExpressions: [],
     audio: { mode: "all", volume: 65, piper_available: false, sfx: [] },
     lights: { current: "idle_blue", hex: "#2382ff", pulsing: false, presets: [] },
+    autonomy: null,
     logs: [],
     mapFramePending: false,
     activeDriveDirection: null,
@@ -53,7 +55,9 @@
     btnLogout: document.getElementById("btnLogout"),
     robotStatusDot: document.getElementById("robotStatusDot"),
     wsBadge: document.getElementById("wsBadge"),
+    wifiBadge: document.getElementById("wifiBadge"),
     robotBadge: document.getElementById("robotBadge"),
+    arbLevelBadge: document.getElementById("arbLevelBadge"),
     btnToggleRobot: document.getElementById("btnToggleRobot"),
     localeSelect: document.getElementById("localeSelect"),
     degradedBanner: document.getElementById("degradedBanner"),
@@ -99,6 +103,36 @@
     customLightColor: document.getElementById("customLightColor"),
     customLightPulse: document.getElementById("customLightPulse"),
     btnApplyCustomLight: document.getElementById("btnApplyCustomLight"),
+    autonomyCard: document.getElementById("autonomyCard"),
+    autonomyCardBadge: document.getElementById("autonomyCardBadge"),
+    autonomyMoodValue: document.getElementById("autonomyMoodValue"),
+    btnToggleAutonomy: document.getElementById("btnToggleAutonomy"),
+    btnReleaseManual: document.getElementById("btnReleaseManual"),
+    btnTestNudge: document.getElementById("btnTestNudge"),
+    autonomyLeaseHint: document.getElementById("autonomyLeaseHint"),
+    manualCooldownInput: document.getElementById("manualCooldownInput"),
+    fatigueNudgeInput: document.getElementById("fatigueNudgeInput"),
+    allowSafeMoveInput: document.getElementById("allowSafeMoveInput"),
+    btnSaveAutonomyRules: document.getElementById("btnSaveAutonomyRules"),
+    homeoEnergyVal: document.getElementById("homeoEnergyVal"),
+    homeoEnergyBar: document.getElementById("homeoEnergyBar"),
+    homeoCuriosityVal: document.getElementById("homeoCuriosityVal"),
+    homeoCuriosityBar: document.getElementById("homeoCuriosityBar"),
+    homeoBoredomVal: document.getElementById("homeoBoredomVal"),
+    homeoBoredomBar: document.getElementById("homeoBoredomBar"),
+    homeoAffinityVal: document.getElementById("homeoAffinityVal"),
+    homeoAffinityBar: document.getElementById("homeoAffinityBar"),
+    metricEpisodes: document.getElementById("metricEpisodes"),
+    metricHelped: document.getElementById("metricHelped"),
+    metricSamples: document.getElementById("metricSamples"),
+    percDeskSession: document.getElementById("percDeskSession"),
+    percMotion: document.getElementById("percMotion"),
+    percLighting: document.getElementById("percLighting"),
+    percPresenceBadge: document.getElementById("percPresenceBadge"),
+    latestEpisodeOutcome: document.getElementById("latestEpisodeOutcome"),
+    latestEpisodeSummary: document.getElementById("latestEpisodeSummary"),
+    episodeFeedbackRow: document.getElementById("episodeFeedbackRow"),
+    episodeFeedbackSaved: document.getElementById("episodeFeedbackSaved"),
     logsList: document.getElementById("logsList"),
     usersModal: document.getElementById("usersModal"),
     usersModalBanner: document.getElementById("usersModalBanner"),
@@ -215,6 +249,7 @@
     renderOledButtons();
     renderAudioPanel();
     renderLightsPanel();
+    renderAutonomyPanel();
     renderLogs();
   }
 
@@ -253,6 +288,31 @@
       state.irLightOn ? "web.camera.ir_state_on" : "web.camera.ir_state_off"
     );
     dom.irActiveBadge.className = `pill ${state.irLightOn ? "pill-ok" : "pill-muted"}`;
+  }
+
+  function renderWifiBadge() {
+    const wifi = state.wifiLink;
+    if (!wifi || wifi.status === "unavailable") {
+      dom.wifiBadge.classList.add("hidden");
+      return;
+    }
+    dom.wifiBadge.classList.remove("hidden");
+    if (wifi.status === "ready") {
+      const sig = wifi.signal_pct !== null && wifi.signal_pct !== undefined
+        ? ` · ${wifi.signal_pct}%`
+        : "";
+      dom.wifiBadge.textContent = t("web.wifi.ready", {
+        ipv4: wifi.ipv4 || "172.31.1.x",
+        signal: sig,
+      });
+      dom.wifiBadge.className = "pill pill-ok";
+    } else if (wifi.status === "associating") {
+      dom.wifiBadge.textContent = t("web.wifi.associating");
+      dom.wifiBadge.className = "pill pill-warn";
+    } else {
+      dom.wifiBadge.textContent = t("web.wifi.disconnected");
+      dom.wifiBadge.className = "pill pill-danger";
+    }
   }
 
   function renderConnectionState() {
@@ -297,6 +357,8 @@
       ? t("web.camera.btn_disable")
       : t("web.camera.btn_enable");
     renderIrIndicator();
+    renderWifiBadge();
+    renderAutonomyPanel();
   }
 
   function renderTelemetry() {
@@ -401,6 +463,135 @@
       });
       dom.lightsGrid.appendChild(btn);
     });
+  }
+
+  function renderAutonomyPanel() {
+    const auto = state.autonomy;
+    if (!auto || !auto.arbitrator) {
+      dom.arbLevelBadge.textContent = "-";
+      dom.arbLevelBadge.className = "pill pill-muted";
+      dom.autonomyCardBadge.textContent = "-";
+      dom.autonomyCardBadge.className = "pill pill-muted";
+      return;
+    }
+
+    const arb = auto.arbitrator;
+    const homeo = auto.homeostasis || {};
+    const perc = auto.perception || {};
+    const metrics = auto.metrics || {};
+
+    const levelCode = arb.level_code || "L1";
+    const levelLabel = t(`web.autonomy.level_${levelCode}`);
+    const levelClsMap = {
+      L0: "pill-danger",
+      L1: "pill-warn",
+      L2: "pill-purple",
+      L3: "pill-ok",
+    };
+    const levelCls = levelClsMap[levelCode] || "pill-info";
+    dom.arbLevelBadge.textContent = levelLabel;
+    dom.arbLevelBadge.className = `pill ${levelCls}`;
+    dom.autonomyCardBadge.textContent = levelLabel;
+    dom.autonomyCardBadge.className = `pill ${levelCls}`;
+
+    const moodKey = `web.autonomy.mood_${homeo.mood || "neutral"}`;
+    dom.autonomyMoodValue.textContent = t(moodKey);
+
+    document.querySelectorAll(".autonomy-mode-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.autonomyMode === arb.mode);
+      btn.disabled = !(state.wsConnected && hasPerm("autonomy:manage"));
+    });
+
+    dom.btnToggleAutonomy.textContent = t(
+      arb.enabled ? "web.autonomy.btn_pause" : "web.autonomy.btn_resume"
+    );
+    dom.btnToggleAutonomy.disabled = !(state.wsConnected && hasPerm("autonomy:manage"));
+    dom.btnReleaseManual.disabled = !(
+      state.wsConnected &&
+      hasPerm("autonomy:manage") &&
+      Number(arb.manual_lease_remaining_s || 0) > 0
+    );
+    dom.btnTestNudge.disabled = !(
+      state.wsConnected &&
+      state.robotConnected &&
+      hasPerm("autonomy:manage")
+    );
+
+    if (Number(arb.safety_hold_remaining_s || 0) > 0 || levelCode === "L0") {
+      dom.autonomyLeaseHint.textContent = t("web.autonomy.safety_hold", {
+        seconds: formatNumber(arb.safety_hold_remaining_s || 0, 1),
+      });
+    } else if (!arb.enabled) {
+      dom.autonomyLeaseHint.textContent = t("web.autonomy.paused_hint");
+    } else if (arb.mode === "manual_only") {
+      dom.autonomyLeaseHint.textContent = t("web.autonomy.manual_only_hint");
+    } else if (Number(arb.manual_lease_remaining_s || 0) > 0) {
+      dom.autonomyLeaseHint.textContent = t("web.autonomy.lease_active", {
+        seconds: formatNumber(arb.manual_lease_remaining_s, 1),
+      });
+    } else {
+      dom.autonomyLeaseHint.textContent = t("web.autonomy.lease_idle");
+    }
+
+    const setBar = (valEl, barEl, raw) => {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(raw || 0) * 100)));
+      valEl.textContent = `${pct}%`;
+      barEl.style.width = `${pct}%`;
+    };
+    setBar(dom.homeoEnergyVal, dom.homeoEnergyBar, homeo.energy);
+    setBar(dom.homeoCuriosityVal, dom.homeoCuriosityBar, homeo.curiosity);
+    setBar(dom.homeoBoredomVal, dom.homeoBoredomBar, homeo.boredom);
+    setBar(dom.homeoAffinityVal, dom.homeoAffinityBar, homeo.affinity);
+
+    dom.metricEpisodes.textContent = formatNumber(metrics.total_episodes || 0, 0);
+    dom.metricHelped.textContent = formatNumber(metrics.helped_count || 0, 0);
+    dom.metricSamples.textContent = formatNumber(metrics.telemetry_samples_count || 0, 0);
+
+    dom.percDeskSession.textContent = `${formatNumber(perc.desk_session_min || 0, 1)} min`;
+    const zoneLabel = t(`web.autonomy.zone_${perc.motion_zone || "none"}`);
+    dom.percMotion.textContent = `${formatNumber(perc.motion_score || 0, 1)} · ${zoneLabel}`;
+    dom.percLighting.textContent = t(`web.autonomy.lighting_${perc.lighting_level || "normal"}`);
+    dom.percPresenceBadge.textContent = t(
+      perc.presence_detected ? "web.autonomy.presence_on" : "web.autonomy.presence_off"
+    );
+    dom.percPresenceBadge.className = `pill ${perc.presence_detected ? "pill-ok" : "pill-muted"}`;
+
+    const ep = auto.latest_episode;
+    if (!ep) {
+      dom.latestEpisodeOutcome.textContent = "-";
+      dom.latestEpisodeOutcome.className = "pill pill-muted";
+      dom.latestEpisodeSummary.textContent = t("web.autonomy.no_episodes");
+      dom.episodeFeedbackRow.classList.add("hidden");
+      dom.episodeFeedbackSaved.classList.add("hidden");
+      return;
+    }
+
+    const outcomeKey = `web.autonomy.outcome_${ep.outcome || "completed"}`;
+    const outcomeCls =
+      ep.outcome === "completed"
+        ? "pill-ok"
+        : ep.outcome === "interrupted_safety"
+          ? "pill-danger"
+          : "pill-warn";
+    dom.latestEpisodeOutcome.textContent = t(outcomeKey);
+    dom.latestEpisodeOutcome.className = `pill ${outcomeCls}`;
+    dom.latestEpisodeSummary.textContent = ep.summary || ep.behavior_code;
+
+    if (ep.user_feedback) {
+      const fbLabel = t(`web.autonomy.fb_${ep.user_feedback}`);
+      dom.episodeFeedbackRow.classList.add("hidden");
+      dom.episodeFeedbackSaved.textContent = t("web.autonomy.fb_recorded", {
+        feedback: fbLabel,
+      });
+      dom.episodeFeedbackSaved.classList.remove("hidden");
+    } else {
+      dom.episodeFeedbackSaved.classList.add("hidden");
+      dom.episodeFeedbackRow.classList.toggle("hidden", !hasPerm("autonomy:manage"));
+      dom.episodeFeedbackRow.dataset.episodeId = String(ep.id);
+      dom.episodeFeedbackRow.querySelectorAll("[data-ep-fb]").forEach((btn) => {
+        btn.disabled = !(state.wsConnected && hasPerm("autonomy:manage"));
+      });
+    }
   }
 
   function renderMap() {
@@ -589,6 +780,7 @@
       setAuthUser(snap.auth);
     }
     state.robotConnected = Boolean(snap.robot_connected);
+    state.wifiLink = snap.wifi_link || null;
     state.cameraEnabled = Boolean(snap.camera_enabled);
     state.safetyState = snap.safety_state || "uncalibrated";
     state.irLightMode = snap.ir_light_mode || "auto";
@@ -606,12 +798,26 @@
     if (snap.lights) {
       state.lights = snap.lights;
     }
+    if (snap.autonomy) {
+      state.autonomy = snap.autonomy;
+    }
     if (snap.settings) {
       if (snap.settings["safety.max_drive_speed_mmps"] !== undefined) {
         dom.maxSpeedInput.value = String(snap.settings["safety.max_drive_speed_mmps"]);
       }
       if (snap.settings["safety.cliff_margin_mm"] !== undefined) {
         dom.marginInput.value = String(snap.settings["safety.cliff_margin_mm"]);
+      }
+      if (snap.settings["autonomy.manual_override_cooldown_s"] !== undefined) {
+        dom.manualCooldownInput.value = String(
+          snap.settings["autonomy.manual_override_cooldown_s"]
+        );
+      }
+      if (snap.settings["autonomy.desk_fatigue_nudge_min"] !== undefined) {
+        dom.fatigueNudgeInput.value = String(snap.settings["autonomy.desk_fatigue_nudge_min"]);
+      }
+      if (snap.settings["autonomy.allow_safe_movement"] !== undefined) {
+        dom.allowSafeMoveInput.checked = Boolean(snap.settings["autonomy.allow_safe_movement"]);
       }
     }
     if (Array.isArray(snap.logs)) {
@@ -629,6 +835,7 @@
     renderOledButtons();
     renderAudioPanel();
     renderLightsPanel();
+    renderAutonomyPanel();
     renderLogs();
   }
 
@@ -672,6 +879,17 @@
     } else if (type === "lights_update") {
       state.lights = payload;
       renderLightsPanel();
+    } else if (type === "wifi_update") {
+      state.wifiLink = payload;
+      renderWifiBadge();
+    } else if (type === "autonomy_update") {
+      state.autonomy = payload;
+      renderAutonomyPanel();
+    } else if (type === "episode_recorded") {
+      if (state.autonomy && payload) {
+        state.autonomy.latest_episode = payload;
+        renderAutonomyPanel();
+      }
     } else if (type === "safety_alert") {
       if (payload.safety_state) {
         state.safetyState = payload.safety_state;
@@ -1134,6 +1352,59 @@
       sendCommand("set_backpack_rgb", {
         hex: dom.customLightColor.value,
         pulse: Boolean(dom.customLightPulse.checked),
+      });
+    });
+
+    document.querySelectorAll(".autonomy-mode-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        sendCommand("set_autonomy_mode", { mode: btn.dataset.autonomyMode });
+      });
+    });
+
+    dom.btnToggleAutonomy.addEventListener("click", () => {
+      const currentlyEnabled = Boolean(
+        state.autonomy && state.autonomy.arbitrator && state.autonomy.arbitrator.enabled
+      );
+      sendCommand("set_autonomy_enabled", { enabled: !currentlyEnabled });
+    });
+
+    dom.btnReleaseManual.addEventListener("click", () => {
+      sendCommand("autonomy_release_manual");
+    });
+
+    dom.btnTestNudge.addEventListener("click", () => {
+      showSafetyBanner("");
+      sendCommand("autonomy_trigger_nudge");
+    });
+
+    dom.btnSaveAutonomyRules.addEventListener("click", () => {
+      sendCommand("update_setting", {
+        key: "autonomy.manual_override_cooldown_s",
+        value: Number(dom.manualCooldownInput.value),
+      });
+      sendCommand("update_setting", {
+        key: "autonomy.desk_fatigue_nudge_min",
+        value: Number(dom.fatigueNudgeInput.value),
+      });
+    });
+
+    dom.allowSafeMoveInput.addEventListener("change", () => {
+      sendCommand("update_setting", {
+        key: "autonomy.allow_safe_movement",
+        value: Boolean(dom.allowSafeMoveInput.checked),
+      });
+    });
+
+    dom.episodeFeedbackRow.querySelectorAll("[data-ep-fb]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const epId = Number(dom.episodeFeedbackRow.dataset.episodeId || 0);
+        if (!epId) {
+          return;
+        }
+        sendCommand("autonomy_feedback", {
+          episode_id: epId,
+          feedback: btn.dataset.epFb,
+        });
       });
     });
 

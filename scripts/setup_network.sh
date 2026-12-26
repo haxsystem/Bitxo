@@ -8,10 +8,10 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Uso:
-  sudo scripts/setup_network.sh --ssid <COZMO_SSID> --password <COZMO_PASSWORD> [--profile bitxo-cozmo]
+  sudo scripts/setup_network.sh --ssid <COZMO_SSID> --password <COZMO_PASSWORD> [--bssid <MAC>] [--profile bitxo-cozmo]
 
 Ejemplo:
-  sudo scripts/setup_network.sh --ssid Cozmo_123456 --password mypassword123
+  sudo scripts/setup_network.sh --ssid Cozmo_123456 --password mypassword123 --bssid 5E:CF:7F:F0:C6:B1
 
 Notas:
   - Requiere Raspberry Pi OS Bookworm o superior con NetworkManager (nmcli).
@@ -21,6 +21,7 @@ EOF
 
 COZMO_SSID=""
 COZMO_PASS=""
+COZMO_BSSID=""
 PROFILE_NAME="bitxo-cozmo"
 
 while [[ $# -gt 0 ]]; do
@@ -31,6 +32,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --password)
       COZMO_PASS="${2:-}"
+      shift 2
+      ;;
+    --bssid)
+      COZMO_BSSID="${2:-}"
       shift 2
       ;;
     --profile)
@@ -92,20 +97,44 @@ else
 fi
 
 # Regla crítica:
+# - IPv4 estática 172.31.1.10/24: evita el servidor DHCP lento/inestable del ESP8266 de Cozmo
+#   (que suele agotar timeouts de 45 s con 'ip-config-unavailable'); Cozmo siempre vive en 172.31.1.1.
 # - wlan0 NUNCA toma la ruta por defecto (preserva internet vía eth0).
+# - WPA2-PSK puro (proto rsn, pairwise ccmp, group tkip ccmp, pmf 1): evita ASSOC-REJECT status_code=16
+#   en el ESP8266 de Cozmo (no soporta WPA3/SAE/FT-PSK/PMF).
+# - Fijar BSSID desactiva bgscan en NetworkManager (elimina escaneos de canal cada 30 s en BCM43438).
+# - wifi.cloned-mac-address permanent evita MAC aleatoria que agota el pool del AP de Cozmo.
 # - wifi.powersave 2 desactiva ahorro de energía en BCM43438 (evita cortes de >5 s / COZMO 01).
-# - 802-11-wireless.mtu 1500 ignora el DHCP Option 26 (MTU 576) de Cozmo para que
-#   paquetes grandes (OutputAudio 744 B, FirmwareUpdate 1024 B) no se fragmenten ni se pierdan.
-nmcli connection modify "${PROFILE_NAME}" \
-  ipv4.method auto \
-  ipv4.never-default yes \
-  ipv4.ignore-auto-dns yes \
-  ipv6.method ignore \
-  802-11-wireless.mtu 1500 \
-  802-11-wireless.powersave 2 \
-  connection.autoconnect yes \
-  connection.autoconnect-retries 0 \
+# - 802-11-wireless.mtu 1500 ignora el MTU 576 para que OutputAudio (744 B) y OTA (1024 B) no se pierdan.
+if [[ -z "${COZMO_BSSID}" ]]; then
+  COZMO_BSSID="$(nmcli -t -f BSSID,SSID dev wifi list ifname wlan0 2>/dev/null | awk -F: -v s="${COZMO_SSID}" '$NF==s {print $1":"$2":"$3":"$4":"$5":"$6; exit}' || true)"
+fi
+
+NM_ARGS=(
+  ipv4.method manual
+  ipv4.addresses 172.31.1.10/24
+  ipv4.gateway ""
+  ipv4.dns ""
+  ipv4.never-default yes
+  ipv4.ignore-auto-dns yes
+  ipv6.method disabled
+  wifi-sec.proto rsn
+  wifi-sec.pairwise ccmp
+  wifi-sec.group "tkip ccmp"
+  wifi-sec.pmf 1
+  802-11-wireless.cloned-mac-address permanent
+  802-11-wireless.mtu 1500
+  802-11-wireless.powersave 2
+  connection.autoconnect yes
+  connection.autoconnect-retries 0
   connection.autoconnect-priority 100
+)
+if [[ -n "${COZMO_BSSID}" ]]; then
+  echo "==> Fijando BSSID '${COZMO_BSSID}' para desactivar bgscan en wlan0..."
+  NM_ARGS+=(802-11-wireless.bssid "${COZMO_BSSID}")
+fi
+
+nmcli connection modify "${PROFILE_NAME}" "${NM_ARGS[@]}"
 
 if command -v iw >/dev/null 2>&1; then
   iw dev wlan0 set power_save off 2>/dev/null || true
