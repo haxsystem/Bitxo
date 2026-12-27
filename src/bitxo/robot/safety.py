@@ -121,6 +121,21 @@ class CliffSafetyGuardian:
         self.spatial_map.clear()
         self.clear_emergency()
 
+    def matches_active_surface(
+        self,
+        cliff_raw: float,
+        *,
+        tolerance: float = 0.28,
+    ) -> bool:
+        """Valida si la lectura IR actual corresponde al perfil calibrado activo (sin abrir panel)."""
+        profile = self._active_profile
+        if profile is None or not profile.min_contrast_ok or profile.baseline_ir <= 0:
+            return False
+        if cliff_raw <= profile.cliff_threshold * 1.2:
+            return False
+        rel_diff = abs(float(cliff_raw) - profile.baseline_ir) / profile.baseline_ir
+        return rel_diff <= max(0.05, min(0.60, float(tolerance)))
+
     def calibrate_surface(self, profile_name: str, ir_samples: list[float]) -> CalibrationOutcome:
         """Capa 1: calibra umbral adaptativo de abismo para la mesa actual."""
         valid = [float(v) for v in ir_samples if v >= 0]

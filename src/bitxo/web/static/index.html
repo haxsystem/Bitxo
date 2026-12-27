@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Bitxo</title>
-    <link rel="stylesheet" href="/static/styles.css?v=20261226c" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261226d" />
   </head>
   <body>
     <!-- Pantalla de autenticación / Setup inicial (denegación por defecto) -->
@@ -149,6 +149,7 @@
             <div class="card-header">
               <h2 class="card-title" data-i18n="web.autonomy.title"></h2>
               <div class="inline-metrics">
+                <span class="pill pill-muted" id="autonomyLifecycleBadge">-</span>
                 <span class="pill pill-info" id="autonomyCardBadge">-</span>
                 <span class="chip"><span data-i18n="web.autonomy.mood_label"></span>: <strong id="autonomyMoodValue">-</strong></span>
               </div>
@@ -187,10 +188,28 @@
                     </div>
                   </div>
 
-                  <label class="checkbox-inline">
-                    <input id="allowSafeMoveInput" type="checkbox" class="ws-action" data-perm="settings:manage" />
-                    <span data-i18n="web.autonomy.allow_safe_movement"></span>
-                  </label>
+                  <div class="toggles-grid">
+                    <label class="checkbox-inline">
+                      <input id="autoConnectInput" type="checkbox" class="ws-action" data-perm="settings:manage" />
+                      <span data-i18n="web.autonomy.toggle_auto_connect"></span>
+                    </label>
+                    <label class="checkbox-inline">
+                      <input id="exploreEnabledInput" type="checkbox" class="ws-action" data-perm="settings:manage" />
+                      <span data-i18n="web.autonomy.toggle_explore"></span>
+                    </label>
+                    <label class="checkbox-inline">
+                      <input id="autoTransitionsInput" type="checkbox" class="ws-action" data-perm="settings:manage" />
+                      <span data-i18n="web.autonomy.toggle_auto_transitions"></span>
+                    </label>
+                    <label class="checkbox-inline">
+                      <input id="signalsEnabledInput" type="checkbox" class="ws-action" data-perm="settings:manage" />
+                      <span data-i18n="web.autonomy.toggle_signals"></span>
+                    </label>
+                    <label class="checkbox-inline">
+                      <input id="allowSafeMoveInput" type="checkbox" class="ws-action" data-perm="settings:manage" />
+                      <span data-i18n="web.autonomy.allow_safe_movement"></span>
+                    </label>
+                  </div>
                 </div>
 
                 <!-- Columna 2 (4): Estado Homeostático y Métricas -->
@@ -231,6 +250,14 @@
                     <span class="chip"><span data-i18n="web.autonomy.metrics_helped"></span>: <strong id="metricHelped">0</strong></span>
                     <span class="chip"><span data-i18n="web.autonomy.metrics_samples"></span>: <strong id="metricSamples">0</strong></span>
                   </div>
+
+                  <span class="compact-label" data-i18n="web.autonomy.routines_section"></span>
+                  <div class="routines-grid">
+                    <button type="button" class="btn btn-secondary btn-sm robot-action" data-perm="autonomy:manage" data-routine="breathing_446" data-i18n="web.autonomy.routine_breathing_446"></button>
+                    <button type="button" class="btn btn-secondary btn-sm robot-action" data-perm="autonomy:manage" data-routine="high_five_lift" data-i18n="web.autonomy.routine_high_five_lift"></button>
+                    <button type="button" class="btn btn-secondary btn-sm robot-action" data-perm="autonomy:manage" data-routine="stretch_dance" data-i18n="web.autonomy.routine_stretch_dance"></button>
+                    <button type="button" class="btn btn-secondary btn-sm robot-action" data-perm="autonomy:manage" data-routine="eye_rest_20s" data-i18n="web.autonomy.routine_eye_rest_20s"></button>
+                  </div>
                 </div>
 
                 <!-- Columna 3 (4): Percepción de Escritorio y Último Episodio -->
@@ -251,6 +278,7 @@
                     </div>
                     <div class="metric-box">
                       <span class="pill pill-muted" id="percPresenceBadge">-</span>
+                      <span class="hint-text"><span data-i18n="web.autonomy.last_signal_label"></span>: <strong id="lastSignalValue">-</strong></span>
                     </div>
                   </div>
 
@@ -491,6 +519,6 @@
       </div>
     </div>
 
-    <script src="/static/app.js?v=20261226c"></script>
+    <script src="/static/app.js?v=20261226d"></script>
   </body>
 </html>

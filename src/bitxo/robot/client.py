@@ -109,9 +109,13 @@ class PyCozmoTransport:
         self._audio_cancel = threading.Event()
         self._drive_cancel = threading.Event()
         self._on_disconnect: Callable[[str], None] | None = None
+        self._on_button: Callable[[bool], None] | None = None
 
     def set_disconnect_handler(self, callback: Callable[[str], None] | None) -> None:
         self._on_disconnect = callback
+
+    def set_button_handler(self, callback: Callable[[bool], None] | None) -> None:
+        self._on_button = callback
 
     @staticmethod
     def _apply_pycozmo_protocol_fixes(cli: Any, *, safe_payload_limit: int = 480) -> None:
@@ -275,6 +279,19 @@ class PyCozmoTransport:
                 LOGGER.exception("Error procesando paquete RobotState: %s", exc)
 
         cli.add_handler(pycozmo.protocol_encoder.RobotState, _handle_state)
+
+        button_cls = getattr(pycozmo.protocol_encoder, "ButtonPressed", None)
+        if button_cls is not None:
+            def _handle_button(_client: Any, pkt: Any) -> None:
+                try:
+                    pressed = bool(getattr(pkt, "pressed", False))
+                    LOGGER.info("Botón físico del lomo de Cozmo: pressed=%s", pressed)
+                    if self._on_button is not None:
+                        self._on_button(pressed)
+                except Exception as exc:
+                    LOGGER.exception("Error procesando paquete ButtonPressed: %s", exc)
+
+            cli.add_handler(button_cls, _handle_button)
 
         for evt_name in ("EvtConnectionLost", "EvtRobotDisconnected"):
             evt_cls = getattr(pycozmo.event, evt_name, None)
@@ -592,6 +609,7 @@ class BitxoRobotClient:
         self._on_telemetry_callback: Callable[[RobotTelemetry], None] | None = None
         self._on_camera_callback: Callable[[CameraFramePacket], None] | None = None
         self._on_disconnect_callback: Callable[[str], None] | None = None
+        self._on_button_callback: Callable[[bool], None] | None = None
         self._camera_seq = 0
         self._last_camera_emit_mono = 0.0
         self._ir_light_mode = "auto" if bool(settings.get("camera.auto_ir_light")) else "off"
@@ -623,6 +641,8 @@ class BitxoRobotClient:
 
         if hasattr(self.transport, "set_disconnect_handler"):
             self.transport.set_disconnect_handler(self._handle_unexpected_disconnect)
+        if hasattr(self.transport, "set_button_handler"):
+            self.transport.set_button_handler(self._handle_button_event)
 
     @property
     def connected(self) -> bool:
@@ -677,6 +697,13 @@ class BitxoRobotClient:
 
     def set_disconnect_callback(self, callback: Callable[[str], None] | None) -> None:
         self._on_disconnect_callback = callback
+
+    def set_button_callback(self, callback: Callable[[bool], None] | None) -> None:
+        self._on_button_callback = callback
+
+    def _handle_button_event(self, pressed: bool) -> None:
+        if self._on_button_callback is not None:
+            self._on_button_callback(pressed)
 
     def connect(
         self,

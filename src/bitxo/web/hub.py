@@ -132,9 +132,11 @@ class BitxoWebHub:
         self.robot.set_reflex_callback(self._on_robot_reflex_threadsafe)
         self.robot.set_disconnect_callback(self._on_robot_disconnect_threadsafe)
         if self.autonomy is not None:
+            self.robot.set_button_callback(self.autonomy.on_button_event)
             self.autonomy.set_callbacks(
                 on_state=self._on_autonomy_state_threadsafe,
                 on_episode=self._on_autonomy_episode_threadsafe,
+                on_auto_connect=self._on_autonomy_auto_connect_threadsafe,
             )
 
     def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -364,6 +366,8 @@ class BitxoWebHub:
             fn(*args)
 
     def _on_robot_telemetry_threadsafe(self, telemetry: RobotTelemetry) -> None:
+        if self.autonomy is not None:
+            self.autonomy.on_telemetry(telemetry)
         self._schedule(self._handle_telemetry_on_loop, telemetry)
 
     def _handle_telemetry_on_loop(self, telemetry: RobotTelemetry) -> None:
@@ -476,6 +480,13 @@ class BitxoWebHub:
         self.broadcast_event("episode_recorded", payload)
         self.broadcast_event("oled_update", {"current": self.robot.oled.current_expression})
         self.broadcast_event("lights_update", self._serialize_lights(locale))
+
+    def _on_autonomy_auto_connect_threadsafe(self) -> None:
+        self._schedule(self._handle_autonomy_auto_connect_on_loop)
+
+    def _handle_autonomy_auto_connect_on_loop(self) -> None:
+        locale = self.settings.get_str("locale")
+        self.broadcast_event("state_snapshot", self.build_snapshot_payload(locale))
 
     def _handle_reflex_on_loop(self, directive: ReflexDirective) -> None:
         if directive.action not in (
@@ -682,7 +693,34 @@ class BitxoWebHub:
                 )
             return self.broadcast_event("autonomy_update", self.autonomy.build_state_payload(locale))
 
+        if cmd_type == "start_routine":
+            if self.autonomy is None:
+                return self._error_envelope(
+                    "AUTONOMY_UNAVAILABLE",
+                    self.translator.t("autonomy.error.unavailable", locale=locale),
+                )
+            if not self.robot.connected:
+                return self._error_envelope(
+                    "ROBOT_NOT_CONNECTED",
+                    self.translator.t("web.robot.not_connected_error", locale=locale),
+                )
+            routine_code = str(payload.get("routine", "")).strip()
+            try:
+                ep = await asyncio.to_thread(
+                    self.autonomy.start_routine, routine_code, trigger_reason="manual_routine"
+                )
+            except ValueError as exc:
+                return self._error_envelope("INVALID_ROUTINE", str(exc))
+            if ep is None:
+                return self._error_envelope(
+                    "AUTONOMY_BLOCKED",
+                    self.translator.t("autonomy.error.blocked", locale=locale),
+                )
+            return self.broadcast_event("autonomy_update", self.autonomy.build_state_payload(locale))
+
         if cmd_type == "robot_connect":
+            if self.autonomy is not None:
+                self.autonomy.clear_manual_disconnect()
             check_wifi = self._explicit_wifi_monitor or isinstance(
                 self.robot.transport, PyCozmoTransport
             )
@@ -730,6 +768,8 @@ class BitxoWebHub:
                 )
 
         if cmd_type == "robot_disconnect":
+            if self.autonomy is not None:
+                self.autonomy.mark_manual_disconnect()
             if self.robot.connected:
                 await asyncio.to_thread(self.robot.disconnect)
                 self._record_and_broadcast_log(

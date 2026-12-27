@@ -70,6 +70,7 @@ class RobotTelemetry:
     gyro_z: float
     status_flags: int = 0
     cliff_channels: tuple[float, ...] = ()
+    backpack_touch_raw: int = 0
 
     @property
     def head_angle_deg(self) -> float:
@@ -165,6 +166,7 @@ def telemetry_from_pycozmo_packet(
         gyro_y=float(getattr(pkt, "gyro_y", 0.0)),
         gyro_z=float(getattr(pkt, "gyro_z", 0.0)),
         status_flags=int(getattr(pkt, "status", 0)),
+        backpack_touch_raw=int(getattr(pkt, "backpack_touch_sensor_raw", 0)),
     )
 
 

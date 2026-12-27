@@ -25,6 +25,7 @@ from bitxo.i18n import Translator
 from bitxo.robot import (
     BitxoRobotClient,
     CliffSafetyGuardian,
+    CozmoWifiMonitor,
     OledExpressionEngine,
     PyCozmoTransport,
     SpatialGuardMap,
@@ -106,6 +107,7 @@ def main(argv: list[str] | None = None) -> int:
         translator=translator,
     )
     auth_service = AuthService(db, settings, env_access_token=runtime.access_token)
+    wifi_monitor = CozmoWifiMonitor()
     autonomy_engine = AutonomyEngine(
         robot=robot,
         settings=settings,
@@ -115,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
         robot_state_repo=state_repo,
         logs=logs_repo,
         translator=translator,
+        wifi_monitor=wifi_monitor,
     )
     hub = BitxoWebHub(
         robot=robot,
@@ -125,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
         translator=translator,
         auth=auth_service,
         autonomy=autonomy_engine,
+        wifi_monitor=wifi_monitor,
     )
 
     try:

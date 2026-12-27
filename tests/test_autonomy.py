@@ -435,7 +435,16 @@ class TestAutonomyEngineAndHubACL(unittest.IsolatedAsyncioTestCase):
         self.robot.connect(enable_camera=False, enable_watchdog=False)
         self.transport.emit_telemetry(_make_tel(battery_voltage=4.15, is_on_charger=True))
 
-        # Simula llegada al escritorio -> debe saludar sin mover orugas.
+        # En la base de carga entra en descanso silencioso (docked_charging) sin mover orugas.
+        charge_ep = self.autonomy.tick_once(now=95.0)
+        self.assertIsNotNone(charge_ep)
+        assert charge_ep is not None
+        self.assertEqual(charge_ep.behavior_code, "docked_charging")
+        self.assertEqual(len(self.transport.drive_calls), 0)
+
+        # Fuera de la base, llegada al escritorio -> saluda irónicamente sin mover orugas.
+        self.settings.set("autonomy.await_signal_timeout_s", 0.0)
+        self.transport.emit_telemetry(_make_tel(battery_voltage=4.05, is_on_charger=False))
         self.autonomy.perception.record_user_activity(now=100.0)
         ep = self.autonomy.tick_once(now=101.0)
         self.assertIsNotNone(ep)

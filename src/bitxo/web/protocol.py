@@ -43,6 +43,14 @@ EDITABLE_SETTINGS_SPEC: dict[str, SettingRule] = {
     "autonomy.desk_fatigue_nudge_min": SettingRule(float, min_value=5.0, max_value=180.0),
     "autonomy.motion_threshold": SettingRule(float, min_value=2.0, max_value=40.0),
     "autonomy.allow_safe_movement": SettingRule(bool),
+    "autonomy.auto_connect_enabled": SettingRule(bool),
+    "autonomy.await_signal_timeout_s": SettingRule(float, min_value=0.0, max_value=60.0),
+    "autonomy.auto_transitions_enabled": SettingRule(bool),
+    "autonomy.focus_block_min": SettingRule(float, min_value=5.0, max_value=180.0),
+    "autonomy.play_max_min": SettingRule(float, min_value=1.0, max_value=30.0),
+    "autonomy.explore_enabled": SettingRule(bool),
+    "autonomy.explore_max_radius_mm": SettingRule(float, min_value=80.0, max_value=600.0),
+    "signals.enabled": SettingRule(bool),
     "locale": SettingRule(str, choices=ALLOWED_LOCALES),
 }
 
@@ -76,6 +84,7 @@ WS_COMMAND_PERMISSIONS: dict[str, str] = {
     "autonomy_release_manual": "autonomy:manage",
     "autonomy_feedback": "autonomy:manage",
     "autonomy_trigger_nudge": "autonomy:manage",
+    "start_routine": "autonomy:manage",
     "update_setting": "settings:manage",
 }
 
